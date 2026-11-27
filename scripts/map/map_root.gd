@@ -126,6 +126,8 @@ func make_ground(world_offset := Vector2.ZERO) -> Node3D:
 	g.name = "Ground_" + map_id
 	g.world_offset = world_offset
 	g.biome = BiomeRules.of(map_id)
+	g.env_v2 = EnvV2.active(map_id)   # cenário novo: grama e arbustos (só visual)
+	g.trees_v2 = EnvV2.trees_enabled()   # árvores novas também na serra (todos os mapas)
 	g.setup(half)
 	for p in paint_data():
 		if p.disc:

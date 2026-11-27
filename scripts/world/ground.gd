@@ -44,6 +44,11 @@ var _angs := PackedFloat32Array()   # giro em Y de cada retângulo (0 nos discos
 ## Bioma do mapa (BiomeRules.of): cores do chão, do capim e da serra, plantas e árvores da encosta. Pôr antes do setup.
 var biome: Dictionary = BiomeRules.VALE
 var _river := PackedVector4Array()   # rios (MapRiver): (x, z, meia largura sem chão, 1 = começa um rio novo)
+## Cenário novo (EnvV2, posto pelo MapRoot): grama do SimpleGrassTextured no lugar dos tufos, arbustos novos e
+## árvores naturais na serra. Só visual; com false tudo fica como antes.
+var env_v2 := false
+## Árvores novas na serra (EnvV2, em todos os mapas): pinheiros, árvores do pântano, de gelo e secas da encosta.
+var trees_v2 := false
 var _mat: ShaderMaterial
 var _noise_tex: NoiseTexture2D
 
@@ -432,8 +437,16 @@ func _ring_forest() -> void:
 	var kinds: Array = (biome.ring_trees as Dictionary).keys()
 	var meshes: Array = []
 	var lists: Array = []
+	var fit: Array[float] = []   # escala da árvore nova para ter o porte da antiga (1 = modelo antigo)
 	for k in kinds:
-		meshes.append(_glb_mesh(load("res://assets/models/%s.glb" % k)))
+		var path := "res://assets/models/%s.glb" % k
+		if trees_v2 and EnvV2.swaps_tree(k):
+			var m := EnvV2.tree_mesh(k)
+			meshes.append(m)
+			fit.append(EnvV2.model_height(path) / maxf(m.get_aabb().end.y, 0.1))
+		else:
+			meshes.append(_glb_mesh(load(path)))
+			fit.append(1.0)
 		var arr: Array[Transform3D] = []
 		lists.append(arr)
 	var n := _mtn_noise()
@@ -457,7 +470,7 @@ func _ring_forest() -> void:
 		for k in kinds.size():
 			pick -= float(biome.ring_trees[kinds[k]])
 			if pick < 0.0 or k == kinds.size() - 1:
-				lists[k].append(xf)
+				lists[k].append(xf if fit[k] == 1.0 else Transform3D(xf.basis.scaled(Vector3.ONE * fit[k]), xf.origin))
 				break
 	for i in kinds.size():
 		_chunk(meshes[i], lists[i], [], Vector3.ZERO, 0.0, false, true)
@@ -600,9 +613,12 @@ func scatter_grass(seed_value: int, density := 0.55, keep_out: Array = [], spars
 							lows.append(Transform3D(fb, Vector3(q.x, y, q.y)))
 							low_tints.append(tint * rng.randf_range(0.9, 1.05))
 			var center := Vector3(x0 + CHUNK / 2.0, 0, z0 + CHUNK / 2.0)
-			_chunk(tuft, tufts, tints, center, TUFT_NEAR, true)
-			_chunk(tuft_far, tufts, tints, center, 60.0, true, false, TUFT_NEAR)
-			_chunk(tuft_low, lows, low_tints, center, TUFT_NEAR, true)
+			if env_v2:
+				_grass_v2(rng, clump, tufts, lows, center)
+			else:
+				_chunk(tuft, tufts, tints, center, TUFT_NEAR, true)
+				_chunk(tuft_far, tufts, tints, center, 60.0, true, false, TUFT_NEAR)
+				_chunk(tuft_low, lows, low_tints, center, TUFT_NEAR, true)
 			_chunk(flower, flowers, fcols, center, 50.0, false)
 			_scatter_plants(rng, clump, plant_meshes, box, plants, shapes, grassy, outs, few, center)
 			_scatter_flowers(rng, clump, flower_meshes, box, plants, shapes, grassy, outs, few, center)
@@ -611,6 +627,25 @@ func scatter_grass(seed_value: int, density := 0.55, keep_out: Array = [], spars
 			await get_tree().process_frame
 			if not is_inside_tree():
 				return   # trocaram de cena no meio
+
+
+## Cenário novo: a grama do SimpleGrassTextured nos mesmos lugares dos tufos (o que já respeita trilhas, props,
+## rios e áreas sem capim), menos densa que o capim antigo (aparece de longe, sem
+## rarear com a distância) e com capim alto nas touceiras cheias.
+func _grass_v2(rng: RandomNumberGenerator, clump: FastNoiseLite, tufts: Array[Transform3D], lows: Array[Transform3D],
+		center: Vector3) -> void:
+	var short: Array[Transform3D] = []
+	var tall: Array[Transform3D] = []
+	for t: Transform3D in tufts:
+		var rel := Transform3D(t.basis, t.origin - center)
+		short.append(rel)
+		var c := clump.get_noise_2d(t.origin.x, t.origin.z) * 0.5 + 0.5
+		if c > 0.72 and rng.randf() < 0.3:
+			tall.append(rel)
+	for i in range(0, lows.size(), 2):   # metade das touceiras baixas: menos grama, vista de longe
+		short.append(Transform3D(lows[i].basis, lows[i].origin - center))
+	EnvV2.add_grass_chunk(self, short, center)
+	EnvV2.add_grass_chunk(self, tall, center, true)
 
 
 ## Arbustos (alguns com frutinhas) e samambaias: mais nas touceiras cheias, nunca em trilhas,
@@ -643,6 +678,14 @@ func _scatter_plants(rng: RandomNumberGenerator, clump: FastNoiseLite, meshes: D
 		else:
 			berries.append(xf)
 	if meshes.is_empty():
+		return
+	if env_v2 and meshes.has("bush"):
+		# cenário novo: o arbusto natural, menor (entre o joelho e a cintura), no lugar dos dois arbustos antigos
+		var all: Array[Transform3D] = []
+		for xf: Transform3D in bushes + berries:
+			all.append(Transform3D(xf.basis.scaled(Vector3.ONE * EnvV2.BUSH_SCALE), xf.origin))
+		_chunk(meshes["fern"], ferns, [], center, 70.0, false)
+		_chunk(EnvV2.bush_mesh(), all, [], center, 70.0, false, true)
 		return
 	_chunk(meshes["fern"], ferns, [], center, 70.0, false)
 	_chunk(meshes["bush"], bushes, [], center, 110.0, false, true)

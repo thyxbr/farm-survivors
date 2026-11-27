@@ -1,0 +1,559 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scripts/prototypes/vale_visual_proto.gd" id="1_kefta"]
+[ext_resource type="Terrain3DMaterial" path="res://scenes/prototypes/vale_visual/terrain_material.tres" id="2_vv4hd"]
+[ext_resource type="Terrain3DAssets" path="res://scenes/prototypes/vale_visual/terrain_assets.tres" id="3_vtxjs"]
+[ext_resource type="Script" path="res://scripts/prototypes/proto_grass_field.gd" id="4_b5eux"]
+[ext_resource type="Script" path="res://addons/proton_scatter/src/scatter.gd" id="5_ybwrh"]
+[ext_resource type="Script" path="res://addons/proton_scatter/src/stack/modifier_stack.gd" id="6_ejxef"]
+[ext_resource type="Script" path="res://addons/proton_scatter/src/modifiers/base_modifier.gd" id="7_38gfd"]
+[ext_resource type="Script" path="res://addons/proton_scatter/src/modifiers/create_inside_poisson.gd" id="8_gx3ji"]
+[ext_resource type="Script" path="res://addons/proton_scatter/src/modifiers/randomize_transforms.gd" id="9_waew4"]
+[ext_resource type="Script" path="res://addons/proton_scatter/src/modifiers/project_on_geometry.gd" id="10_neecn"]
+[ext_resource type="Script" path="res://addons/proton_scatter/src/modifiers/offset_position.gd" id="11_b02bl"]
+[ext_resource type="Script" path="res://addons/proton_scatter/src/scatter_item.gd" id="12_eokrm"]
+[ext_resource type="Script" path="res://addons/proton_scatter/src/scatter_shape.gd" id="13_2r46l"]
+[ext_resource type="Script" path="res://addons/proton_scatter/src/shapes/box_shape.gd" id="14_bd4ab"]
+[ext_resource type="Script" path="res://addons/proton_scatter/src/shapes/sphere_shape.gd" id="15_j2pvu"]
+[ext_resource type="Script" path="res://addons/proton_scatter/src/shapes/path_shape.gd" id="16_5yxyt"]
+[ext_resource type="Script" path="res://addons/proton_scatter/src/modifiers/remove_random.gd" id="17_ubke7"]
+[ext_resource type="Script" path="res://addons/proton_scatter/src/modifiers/create_inside_random.gd" id="18_xffey"]
+
+[sub_resource type="Resource" id="Resource_lvuio"]
+script = ExtResource("8_gx3ji")
+radius = 4.4
+restrict_height = true
+reference_frame = 1
+
+[sub_resource type="Resource" id="Resource_80hct"]
+script = ExtResource("9_waew4")
+rotation = Vector3(4, 180, 4)
+scale = Vector3(0.55, 0.55, 0.55)
+reference_frame = 2
+
+[sub_resource type="Resource" id="Resource_jhs5p"]
+script = ExtResource("10_neecn")
+ray_length = 200.0
+ray_offset = 90.0
+max_slope = 34.0
+collision_mask = 32768
+
+[sub_resource type="Resource" id="Resource_554w0"]
+script = ExtResource("11_b02bl")
+position = Vector3(0, -0.15, 0)
+reference_frame = 2
+
+[sub_resource type="Resource" id="Resource_yf6po"]
+script = ExtResource("6_ejxef")
+stack = Array[ExtResource("7_38gfd")]([SubResource("Resource_lvuio"), SubResource("Resource_80hct"), SubResource("Resource_jhs5p"), SubResource("Resource_554w0")])
+
+[sub_resource type="Resource" id="Resource_8k4gq"]
+script = ExtResource("14_bd4ab")
+size = Vector3(232, 1, 232)
+
+[sub_resource type="Resource" id="Resource_eryhf"]
+script = ExtResource("15_j2pvu")
+radius = 72.0
+
+[sub_resource type="Curve3D" id="Curve3D_ul4gm"]
+_data = {
+"points": PackedVector3Array(0, 0, 0, 0, 0, 0, 2, 0, 118, 0, 0, 0, 0, 0, 0, -6, 0, 82, 0, 0, 0, 0, 0, 0, 6, 0, 48, 0, 0, 0, 0, 0, 0, -2, 0, 18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 0, -22, 0, 0, 0, 0, 0, 0, 28, 0, -40, 0, 0, 0, 0, 0, 0, 44, 0, -50),
+"tilts": PackedFloat32Array(0, 0, 0, 0, 0, 0, 0, 0)
+}
+point_count = 8
+
+[sub_resource type="Resource" id="Resource_x0n52"]
+script = ExtResource("16_5yxyt")
+closed = false
+thickness = 7.0
+curve = SubResource("Curve3D_ul4gm")
+
+[sub_resource type="Resource" id="Resource_hlof4"]
+script = ExtResource("8_gx3ji")
+radius = 4.6
+restrict_height = true
+reference_frame = 1
+
+[sub_resource type="Resource" id="Resource_hnd3h"]
+script = ExtResource("10_neecn")
+ray_length = 200.0
+ray_offset = 90.0
+max_slope = 30.0
+collision_mask = 32768
+
+[sub_resource type="Resource" id="Resource_uy2aa"]
+script = ExtResource("6_ejxef")
+stack = Array[ExtResource("7_38gfd")]([SubResource("Resource_hlof4"), SubResource("Resource_80hct"), SubResource("Resource_hnd3h"), SubResource("Resource_554w0")])
+
+[sub_resource type="Resource" id="Resource_bn1rw"]
+script = ExtResource("15_j2pvu")
+radius = 20.0
+
+[sub_resource type="Resource" id="Resource_2d4fn"]
+script = ExtResource("8_gx3ji")
+radius = 17.0
+restrict_height = true
+reference_frame = 1
+
+[sub_resource type="Resource" id="Resource_48ct6"]
+script = ExtResource("10_neecn")
+ray_length = 200.0
+ray_offset = 90.0
+max_slope = 26.0
+collision_mask = 32768
+
+[sub_resource type="Resource" id="Resource_36fdw"]
+script = ExtResource("6_ejxef")
+stack = Array[ExtResource("7_38gfd")]([SubResource("Resource_2d4fn"), SubResource("Resource_80hct"), SubResource("Resource_48ct6"), SubResource("Resource_554w0")])
+
+[sub_resource type="Resource" id="Resource_ohyej"]
+script = ExtResource("15_j2pvu")
+radius = 70.0
+
+[sub_resource type="Resource" id="Resource_yg6ny"]
+script = ExtResource("15_j2pvu")
+radius = 16.0
+
+[sub_resource type="Resource" id="Resource_no0fi"]
+script = ExtResource("15_j2pvu")
+radius = 22.0
+
+[sub_resource type="Resource" id="Resource_q2m4d"]
+script = ExtResource("8_gx3ji")
+radius = 6.5
+restrict_height = true
+reference_frame = 1
+
+[sub_resource type="Resource" id="Resource_a1r05"]
+script = ExtResource("9_waew4")
+rotation = Vector3(25, 180, 25)
+scale = Vector3(1.4, 1.4, 1.4)
+reference_frame = 2
+
+[sub_resource type="Resource" id="Resource_7vwvo"]
+script = ExtResource("10_neecn")
+ray_length = 200.0
+ray_offset = 90.0
+align_with_collision_normal = true
+max_slope = 60.0
+collision_mask = 32768
+
+[sub_resource type="Resource" id="Resource_gchx0"]
+script = ExtResource("11_b02bl")
+position = Vector3(0, -0.35, 0)
+reference_frame = 2
+
+[sub_resource type="Resource" id="Resource_mk1df"]
+script = ExtResource("6_ejxef")
+stack = Array[ExtResource("7_38gfd")]([SubResource("Resource_q2m4d"), SubResource("Resource_a1r05"), SubResource("Resource_7vwvo"), SubResource("Resource_gchx0")])
+
+[sub_resource type="Resource" id="Resource_dtj3d"]
+script = ExtResource("15_j2pvu")
+radius = 42.0
+
+[sub_resource type="Resource" id="Resource_3oncj"]
+script = ExtResource("8_gx3ji")
+radius = 14.0
+restrict_height = true
+reference_frame = 1
+
+[sub_resource type="Resource" id="Resource_x5cep"]
+script = ExtResource("10_neecn")
+ray_length = 200.0
+ray_offset = 90.0
+align_with_collision_normal = true
+max_slope = 45.0
+collision_mask = 32768
+
+[sub_resource type="Resource" id="Resource_86tad"]
+script = ExtResource("11_b02bl")
+position = Vector3(0, -0.3, 0)
+reference_frame = 2
+
+[sub_resource type="Resource" id="Resource_8ubbt"]
+script = ExtResource("6_ejxef")
+stack = Array[ExtResource("7_38gfd")]([SubResource("Resource_3oncj"), SubResource("Resource_a1r05"), SubResource("Resource_x5cep"), SubResource("Resource_86tad")])
+
+[sub_resource type="Resource" id="Resource_l6jwd"]
+script = ExtResource("8_gx3ji")
+radius = 6.0
+restrict_height = true
+reference_frame = 1
+
+[sub_resource type="Resource" id="Resource_rfgda"]
+script = ExtResource("17_ubke7")
+
+[sub_resource type="Resource" id="Resource_vfo5j"]
+script = ExtResource("9_waew4")
+rotation = Vector3(0, 180, 0)
+scale = Vector3(0.35, 0.35, 0.35)
+reference_frame = 2
+
+[sub_resource type="Resource" id="Resource_ylut3"]
+script = ExtResource("10_neecn")
+ray_length = 200.0
+ray_offset = 90.0
+align_with_collision_normal = true
+max_slope = 35.0
+collision_mask = 32768
+
+[sub_resource type="Resource" id="Resource_25lmb"]
+script = ExtResource("6_ejxef")
+stack = Array[ExtResource("7_38gfd")]([SubResource("Resource_l6jwd"), SubResource("Resource_rfgda"), SubResource("Resource_vfo5j"), SubResource("Resource_ylut3")])
+
+[sub_resource type="Resource" id="Resource_u5gut"]
+script = ExtResource("18_xffey")
+amount = 700
+reference_frame = 1
+
+[sub_resource type="Resource" id="Resource_ohkeq"]
+script = ExtResource("9_waew4")
+rotation = Vector3(0, 180, 0)
+scale = Vector3(0.8, 0.8, 0.8)
+reference_frame = 2
+
+[sub_resource type="Resource" id="Resource_nnjhd"]
+script = ExtResource("10_neecn")
+ray_length = 200.0
+ray_offset = 90.0
+align_with_collision_normal = true
+max_slope = 40.0
+collision_mask = 32768
+
+[sub_resource type="Resource" id="Resource_pyr3w"]
+script = ExtResource("6_ejxef")
+stack = Array[ExtResource("7_38gfd")]([SubResource("Resource_u5gut"), SubResource("Resource_ohkeq"), SubResource("Resource_nnjhd")])
+
+[node name="ValeVisualProto" type="Node3D" unique_id=758472290]
+script = ExtResource("1_kefta")
+
+[node name="Terrain3D" type="Terrain3D" parent="." unique_id=838409920]
+data_directory = "res://scenes/prototypes/vale_visual/terrain_data"
+material = ExtResource("2_vv4hd")
+assets = ExtResource("3_vtxjs")
+collision_mode = 4
+collision_layer = 32769
+displacement_sharpness = 0.5
+
+[node name="Inicio" type="Marker3D" parent="." unique_id=1694409843]
+
+[node name="Grama" type="Node3D" parent="." unique_id=1974837112]
+script = ExtResource("4_b5eux")
+
+[node name="Vegetacao" type="Node3D" parent="." unique_id=1860022076]
+
+[node name="MataDaBorda" type="Node3D" parent="Vegetacao" unique_id=2093281156]
+script = ExtResource("5_ybwrh")
+global_seed = 11
+keep_static_colliders = true
+force_uniform_scale = true
+modifier_stack = SubResource("Resource_yf6po")
+Performance/use_chunks = true
+Performance/chunk_dimensions = Vector3(32, 64, 32)
+
+[node name="arvore_folhosa_a" type="Node3D" parent="Vegetacao/MataDaBorda" unique_id=272981289]
+script = ExtResource("12_eokrm")
+proportion = 45
+source_scale_multiplier = 0.85
+visibility_range_end = 170.0
+visibility_range_end_margin = 6.0
+visibility_range_fade_mode = 1
+path = "res://scenes/prototypes/vale_visual/itens/arvore_folhosa_a.tscn"
+
+[node name="arvore_folhosa_b" type="Node3D" parent="Vegetacao/MataDaBorda" unique_id=1187288561]
+script = ExtResource("12_eokrm")
+proportion = 30
+source_scale_multiplier = 0.9
+visibility_range_end = 170.0
+visibility_range_end_margin = 6.0
+visibility_range_fade_mode = 1
+path = "res://scenes/prototypes/vale_visual/itens/arvore_folhosa_b.tscn"
+
+[node name="pinheiro" type="Node3D" parent="Vegetacao/MataDaBorda" unique_id=996442423]
+script = ExtResource("12_eokrm")
+proportion = 25
+source_scale_multiplier = 1.9
+visibility_range_end = 170.0
+visibility_range_end_margin = 6.0
+visibility_range_fade_mode = 1
+path = "res://scenes/prototypes/vale_visual/itens/pinheiro.tscn"
+
+[node name="Forma0" type="Node3D" parent="Vegetacao/MataDaBorda" unique_id=1725809824]
+script = ExtResource("13_2r46l")
+shape = SubResource("Resource_8k4gq")
+
+[node name="Forma1_exclui" type="Node3D" parent="Vegetacao/MataDaBorda" unique_id=513735377]
+script = ExtResource("13_2r46l")
+negative = true
+shape = SubResource("Resource_eryhf")
+
+[node name="Forma2_exclui" type="Node3D" parent="Vegetacao/MataDaBorda" unique_id=1428749032]
+script = ExtResource("13_2r46l")
+negative = true
+shape = SubResource("Resource_x0n52")
+
+[node name="Bosque" type="Node3D" parent="Vegetacao" unique_id=1158700244]
+script = ExtResource("5_ybwrh")
+global_seed = 23
+keep_static_colliders = true
+force_uniform_scale = true
+modifier_stack = SubResource("Resource_uy2aa")
+Performance/use_chunks = true
+Performance/chunk_dimensions = Vector3(32, 64, 32)
+
+[node name="arvore_folhosa_a" type="Node3D" parent="Vegetacao/Bosque" unique_id=1179970565]
+script = ExtResource("12_eokrm")
+proportion = 50
+source_scale_multiplier = 0.8
+visibility_range_end = 150.0
+visibility_range_end_margin = 6.0
+visibility_range_fade_mode = 1
+path = "res://scenes/prototypes/vale_visual/itens/arvore_folhosa_a.tscn"
+
+[node name="arvore_folhosa_b" type="Node3D" parent="Vegetacao/Bosque" unique_id=1776782544]
+script = ExtResource("12_eokrm")
+proportion = 40
+source_scale_multiplier = 0.85
+visibility_range_end = 150.0
+visibility_range_end_margin = 6.0
+visibility_range_fade_mode = 1
+path = "res://scenes/prototypes/vale_visual/itens/arvore_folhosa_b.tscn"
+
+[node name="arvore_dourada" type="Node3D" parent="Vegetacao/Bosque" unique_id=1441336780]
+script = ExtResource("12_eokrm")
+proportion = 10
+source_scale_multiplier = 0.85
+visibility_range_end = 150.0
+visibility_range_end_margin = 6.0
+visibility_range_fade_mode = 1
+path = "res://scenes/prototypes/vale_visual/itens/arvore_dourada.tscn"
+
+[node name="Forma0" type="Node3D" parent="Vegetacao/Bosque" unique_id=1224918726]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -46, 0, 26)
+script = ExtResource("13_2r46l")
+shape = SubResource("Resource_bn1rw")
+
+[node name="Forma1_exclui" type="Node3D" parent="Vegetacao/Bosque" unique_id=234330600]
+script = ExtResource("13_2r46l")
+negative = true
+shape = SubResource("Resource_x0n52")
+
+[node name="ArvoresSoltas" type="Node3D" parent="Vegetacao" unique_id=2005595059]
+script = ExtResource("5_ybwrh")
+global_seed = 37
+keep_static_colliders = true
+force_uniform_scale = true
+modifier_stack = SubResource("Resource_36fdw")
+Performance/use_chunks = true
+Performance/chunk_dimensions = Vector3(32, 64, 32)
+
+[node name="arvore_folhosa_a" type="Node3D" parent="Vegetacao/ArvoresSoltas" unique_id=1338212059]
+script = ExtResource("12_eokrm")
+proportion = 40
+source_scale_multiplier = 0.95
+visibility_range_end = 160.0
+visibility_range_end_margin = 6.0
+visibility_range_fade_mode = 1
+path = "res://scenes/prototypes/vale_visual/itens/arvore_folhosa_a.tscn"
+
+[node name="arvore_dourada" type="Node3D" parent="Vegetacao/ArvoresSoltas" unique_id=341706754]
+script = ExtResource("12_eokrm")
+proportion = 15
+source_scale_multiplier = 0.9
+visibility_range_end = 160.0
+visibility_range_end_margin = 6.0
+visibility_range_fade_mode = 1
+path = "res://scenes/prototypes/vale_visual/itens/arvore_dourada.tscn"
+
+[node name="pinheiro" type="Node3D" parent="Vegetacao/ArvoresSoltas" unique_id=1518214278]
+script = ExtResource("12_eokrm")
+proportion = 45
+source_scale_multiplier = 2.0
+visibility_range_end = 160.0
+visibility_range_end_margin = 6.0
+visibility_range_fade_mode = 1
+path = "res://scenes/prototypes/vale_visual/itens/pinheiro.tscn"
+
+[node name="Forma0" type="Node3D" parent="Vegetacao/ArvoresSoltas" unique_id=1028646085]
+script = ExtResource("13_2r46l")
+shape = SubResource("Resource_ohyej")
+
+[node name="Forma1_exclui" type="Node3D" parent="Vegetacao/ArvoresSoltas" unique_id=118181617]
+script = ExtResource("13_2r46l")
+negative = true
+shape = SubResource("Resource_yg6ny")
+
+[node name="Forma2_exclui" type="Node3D" parent="Vegetacao/ArvoresSoltas" unique_id=147912445]
+script = ExtResource("13_2r46l")
+negative = true
+shape = SubResource("Resource_x0n52")
+
+[node name="Forma3_exclui" type="Node3D" parent="Vegetacao/ArvoresSoltas" unique_id=405569986]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -46, 0, 26)
+script = ExtResource("13_2r46l")
+negative = true
+shape = SubResource("Resource_no0fi")
+
+[node name="PedrasDoMorro" type="Node3D" parent="Vegetacao" unique_id=1110143812]
+script = ExtResource("5_ybwrh")
+global_seed = 41
+keep_static_colliders = true
+force_uniform_scale = true
+modifier_stack = SubResource("Resource_mk1df")
+Performance/use_chunks = true
+Performance/chunk_dimensions = Vector3(32, 64, 32)
+
+[node name="RockA" type="Node3D" parent="Vegetacao/PedrasDoMorro" unique_id=320207672]
+script = ExtResource("12_eokrm")
+proportion = 40
+source_scale_multiplier = 0.16
+visibility_range_end = 160.0
+visibility_range_end_margin = 6.0
+visibility_range_fade_mode = 1
+path = "res://assets/env_v2/rocks/RockA.tscn"
+
+[node name="RockB" type="Node3D" parent="Vegetacao/PedrasDoMorro" unique_id=1034525575]
+script = ExtResource("12_eokrm")
+proportion = 25
+source_scale_multiplier = 0.14
+visibility_range_end = 160.0
+visibility_range_end_margin = 6.0
+visibility_range_fade_mode = 1
+path = "res://assets/env_v2/rocks/RockB.tscn"
+
+[node name="RockC" type="Node3D" parent="Vegetacao/PedrasDoMorro" unique_id=1926098803]
+script = ExtResource("12_eokrm")
+proportion = 35
+source_scale_multiplier = 0.16
+visibility_range_end = 160.0
+visibility_range_end_margin = 6.0
+visibility_range_fade_mode = 1
+path = "res://assets/env_v2/rocks/RockC.tscn"
+
+[node name="Forma0" type="Node3D" parent="Vegetacao/PedrasDoMorro" unique_id=2099887290]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 58, 0, -66)
+script = ExtResource("13_2r46l")
+shape = SubResource("Resource_dtj3d")
+
+[node name="Forma1_exclui" type="Node3D" parent="Vegetacao/PedrasDoMorro" unique_id=1516241969]
+script = ExtResource("13_2r46l")
+negative = true
+shape = SubResource("Resource_x0n52")
+
+[node name="PedrasSoltas" type="Node3D" parent="Vegetacao" unique_id=876461634]
+script = ExtResource("5_ybwrh")
+global_seed = 43
+keep_static_colliders = true
+force_uniform_scale = true
+modifier_stack = SubResource("Resource_8ubbt")
+Performance/use_chunks = true
+Performance/chunk_dimensions = Vector3(32, 64, 32)
+
+[node name="RockA" type="Node3D" parent="Vegetacao/PedrasSoltas" unique_id=685332929]
+script = ExtResource("12_eokrm")
+proportion = 40
+source_scale_multiplier = 0.16
+visibility_range_end = 160.0
+visibility_range_end_margin = 6.0
+visibility_range_fade_mode = 1
+path = "res://assets/env_v2/rocks/RockA.tscn"
+
+[node name="RockB" type="Node3D" parent="Vegetacao/PedrasSoltas" unique_id=870585200]
+script = ExtResource("12_eokrm")
+proportion = 25
+source_scale_multiplier = 0.14
+visibility_range_end = 160.0
+visibility_range_end_margin = 6.0
+visibility_range_fade_mode = 1
+path = "res://assets/env_v2/rocks/RockB.tscn"
+
+[node name="RockC" type="Node3D" parent="Vegetacao/PedrasSoltas" unique_id=1784968505]
+script = ExtResource("12_eokrm")
+proportion = 35
+source_scale_multiplier = 0.16
+visibility_range_end = 160.0
+visibility_range_end_margin = 6.0
+visibility_range_fade_mode = 1
+path = "res://assets/env_v2/rocks/RockC.tscn"
+
+[node name="Forma0" type="Node3D" parent="Vegetacao/PedrasSoltas" unique_id=2099414420]
+script = ExtResource("13_2r46l")
+shape = SubResource("Resource_8k4gq")
+
+[node name="Forma1_exclui" type="Node3D" parent="Vegetacao/PedrasSoltas" unique_id=2042830187]
+script = ExtResource("13_2r46l")
+negative = true
+shape = SubResource("Resource_yg6ny")
+
+[node name="Forma2_exclui" type="Node3D" parent="Vegetacao/PedrasSoltas" unique_id=1367582679]
+script = ExtResource("13_2r46l")
+negative = true
+shape = SubResource("Resource_x0n52")
+
+[node name="Arbustos" type="Node3D" parent="Vegetacao" unique_id=91901655]
+script = ExtResource("5_ybwrh")
+global_seed = 53
+force_uniform_scale = true
+modifier_stack = SubResource("Resource_25lmb")
+Performance/use_chunks = true
+Performance/chunk_dimensions = Vector3(32, 64, 32)
+
+[node name="arbusto" type="Node3D" parent="Vegetacao/Arbustos" unique_id=664461347]
+script = ExtResource("12_eokrm")
+source_scale_multiplier = 0.75
+visibility_range_end = 70.0
+visibility_range_end_margin = 6.0
+visibility_range_fade_mode = 1
+path = "res://scenes/prototypes/vale_visual/itens/arbusto.tscn"
+
+[node name="Forma0" type="Node3D" parent="Vegetacao/Arbustos" unique_id=507535298]
+script = ExtResource("13_2r46l")
+shape = SubResource("Resource_8k4gq")
+
+[node name="Forma1_exclui" type="Node3D" parent="Vegetacao/Arbustos" unique_id=1652740711]
+script = ExtResource("13_2r46l")
+negative = true
+shape = SubResource("Resource_x0n52")
+
+[node name="Detalhes" type="Node3D" parent="Vegetacao" unique_id=642804666]
+script = ExtResource("5_ybwrh")
+global_seed = 59
+force_uniform_scale = true
+modifier_stack = SubResource("Resource_pyr3w")
+Performance/use_chunks = true
+Performance/chunk_dimensions = Vector3(32, 64, 32)
+
+[node name="mushroom" type="Node3D" parent="Vegetacao/Detalhes" unique_id=227586010]
+script = ExtResource("12_eokrm")
+proportion = 25
+source_scale_multiplier = 0.5
+visibility_range_end = 35.0
+visibility_range_end_margin = 6.0
+visibility_range_fade_mode = 1
+path = "res://addons/proton_scatter/demos/assets/mushroom.tscn"
+
+[node name="dead_branch" type="Node3D" parent="Vegetacao/Detalhes" unique_id=1249093321]
+script = ExtResource("12_eokrm")
+proportion = 50
+source_scale_multiplier = 1.4
+visibility_range_end = 35.0
+visibility_range_end_margin = 6.0
+visibility_range_fade_mode = 1
+path = "res://addons/proton_scatter/demos/assets/dead_branch.tscn"
+
+[node name="small_rock" type="Node3D" parent="Vegetacao/Detalhes" unique_id=800071158]
+script = ExtResource("12_eokrm")
+proportion = 60
+visibility_range_end = 45.0
+visibility_range_end_margin = 6.0
+visibility_range_fade_mode = 1
+path = "res://addons/proton_scatter/demos/assets/small_rock.tscn"
+
+[node name="Forma0" type="Node3D" parent="Vegetacao/Detalhes" unique_id=668911331]
+script = ExtResource("13_2r46l")
+shape = SubResource("Resource_8k4gq")
+
+[node name="Forma1_exclui" type="Node3D" parent="Vegetacao/Detalhes" unique_id=1971122201]
+script = ExtResource("13_2r46l")
+negative = true
+shape = SubResource("Resource_x0n52")

@@ -244,8 +244,9 @@ func _exit_tree() -> void:
 
 # ================================================================ ambiente
 func _build_environment() -> void:
-	WorldLighting.build(self)
+	WorldLighting.build(self, EnvV2.enabled())   # cenário novo: luz suave por cima
 	if DisplayServer.get_name() != "headless":
+		EnvV2.attach(self)              # grama do cenário novo se dobra com o jogador (só visual)
 		add_child(WeatherFX.new())   # clima (só visual)
 		add_child(DayNightFX.new())  # dia e noite por cima do clima (só visual)
 

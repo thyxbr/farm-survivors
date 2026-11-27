@@ -1,0 +1,8 @@
+[gd_scene format=3]
+
+[ext_resource type="ArrayMesh" path="res://assets/env_v2/trees/arbusto.res" id="1_mc5sc"]
+
+[node name="arbusto" type="Node3D" unique_id=227374191]
+
+[node name="Modelo" type="MeshInstance3D" parent="." unique_id=1296364953]
+mesh = ExtResource("1_mc5sc")
