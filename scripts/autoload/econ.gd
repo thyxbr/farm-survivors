@@ -83,7 +83,7 @@ var _nodes_busy := {}
 ## Servidor: de quanto em quanto tempo as reservas vencidas são liberadas (s).
 const CLAIM_SWEEP := 1.0
 var _claim_sweep_t := CLAIM_SWEEP
-## Servidor: o argumento do _balance (BalanceTables.encode(to_dict())), montado uma vez só e reaproveitado em
+## Servidor: o argumento do _balance (BalanceTables.balance_wire), montado uma vez só e reaproveitado em
 ## todas as conexões (_balance_wire). `_balance_wire_src` é a instância de Balance.tables que o gerou: se o
 ## Balance trocar de instância (apply/reload_local), o payload é refeito. A referência forte também impede que
 ## outra instância nasça no mesmo endereço e pareça a mesma.
@@ -664,16 +664,18 @@ func server_send_initial(peer: int, char_id: int) -> void:
 	_econ_res.rpc_id(peer, 0, true, "", [], s.to_dict())
 
 
-## Servidor: o argumento do _balance, no formato de sempre (BalanceTables.encode(Balance.tables.to_dict())).
-## Montado só na primeira vez e quando Balance.tables passa a ser outra instância; nas outras conexões é o mesmo
-## Dictionary. Depois de montado, o payload é tratado como imutável: não modifique o Dictionary em cache, porque
-## ele é reenviado a cada conexão (nada impede a escrita; é uma convenção). A auditoria do Passo 4B não achou
-## nenhum caminho de escrita no servidor atual. A invalidação continua só pela identidade da instância de
-## Balance.tables: uma mudança dentro da mesma instância não refaz o cache. (O RPC ainda serializa o argumento
-## a cada envio; isso não muda aqui.)
+## Servidor: o argumento do _balance, no formato de sempre (as tabelas codificadas com BalanceTables.encode), mas
+## com `items` só nos itens-base: o cliente refaz as variantes de qualidade e de afixo no from_dict
+## (BalanceTables.balance_wire). Uma vez, aqui, confere que o cliente fica com o mesmo resultado que teria com as
+## tabelas inteiras; se não ficar, vão as tabelas inteiras, como antes. Montado só na primeira vez e quando
+## Balance.tables passa a ser outra instância; nas outras conexões é o mesmo Dictionary. Depois de montado, o
+## payload é tratado como imutável: não modifique o Dictionary em cache, porque ele é reenviado a cada conexão
+## (nada impede a escrita; é uma convenção). A auditoria do Passo 4B não achou nenhum caminho de escrita no
+## servidor atual. A invalidação continua só pela identidade da instância de Balance.tables: uma mudança dentro
+## da mesma instância não refaz o cache. (O RPC ainda serializa o argumento a cada envio; isso não muda aqui.)
 func _balance_wire() -> Dictionary:
 	if _balance_wire_src != Balance.tables:
-		_balance_wire_cache = BalanceTables.encode(Balance.tables.to_dict()) as Dictionary
+		_balance_wire_cache = BalanceTables.balance_wire(Balance.tables)
 		_balance_wire_src = Balance.tables
 	return _balance_wire_cache
 
