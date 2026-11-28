@@ -357,6 +357,93 @@ Os testes conferem isso, porque o helper `_client_bytes` passa pelos dois.
 | Diferença real ainda cai na reserva | testes: item faltando, preço diferente, receita a menos e o caso real com id com `@` |
 | Alta precisão não cai na reserva | testes: 6 combinações de cor e vetor, em itens e fora deles |
 | Cache, RPC, cliente, login e AOI | **sem mudança** (o `econ.gd` mudou só no comentário) |
-| Ponto fraco | o custo da validação dobrou (seção 10.5) |
+| Ponto fraco | o custo da validação dobrou (seção 10.5). **Resolvido na seção 11**, levando o preparo para a subida do servidor |
+
+## 11. Preparo do cache na subida do servidor
+
+### 11.1 Investigação (código)
+
+| Pergunta | Resposta |
+|---|---|
+| Onde `Balance.tables` é carregado | `Balance._init` (`balance.gd:23`). O `Balance` é o primeiro autoload, antes do `Network` e do `Econ` no `project.godot`, e o `_init` roda antes de qualquer `_ready` |
+| Quando o servidor passa a aceitar conexões | `Network.start_server()`, chamado por `call_deferred` no `_ready` do `Network`, ou seja, depois dos `_ready` de todos os autoloads, inclusive o `Econ`. A porta UDP só abre em `peer.create_server(port, MAX_PLAYERS)`, perto do fim. Antes dela sobe a API HTTP de login, que não envolve o `_balance` |
+| Ponto seguro | dentro do `start_server`, **logo antes de criar o `ENetMultiplayerPeer`**: as tabelas estão carregadas, o banco e o `CharacterService` já existem, e não há socket UDP |
+| Alguém conecta durante o preparo? | **Não.** A chamada é síncrona na thread principal, antes de o socket UDP existir. Um `_register` só chega por ENet |
+| Como saber que está pronto | `_balance_wire_src == Balance.tables` (a identidade da Fase 1). O `_register` continua chamando `_balance_wire()`, que só reaproveita. Se a instância trocar, ele refaz como antes |
+
+Não foi preciso mudar o fluxo de inicialização. São só quatro linhas novas antes da abertura da porta.
+
+### 11.2 Implementação
+
+- **`scripts/autoload/econ.gd`:** `server_prepare_balance() -> Dictionary`, que chama o `_balance_wire()`. O cache,
+  a validação, a reserva e a invalidação não mudaram.
+- **`scripts/autoload/network.gd`:** no `start_server`, antes de `ENetMultiplayerPeer.new()`, chama
+  `Econ.server_prepare_balance()` e registra no log:
+  `[server] tabelas para a rede prontas em <ms> ms (<n> de <total> itens no payload)`.
+  - Com a base: "309 de 2401".
+  - Com a reserva: o total, como "310 de 310", mais o aviso do `pick_wire`.
+- **Não mudaram:** o RPC `_balance`, o cliente, o protocolo, o `_register`, a reconexão, a AOI, `balance_tables.gd`
+  e `test_balance.gd`.
+
+### 11.3 Testes (código final, sem a instrumentação)
+
+| Teste | Resultado |
+|---|---|
+| Unitários | **731 testes, 0 falharam, 23.844 verificações** (2 execuções) |
+| Smoke `mundo` e `sistemas` | **OK (0 falhas)** |
+| net_test, 3 execuções | **3 de 3 OK** (Ana 245 / 0, Beto 197 / 0) |
+| net_test com `--relogin` | **OK** (Ana 245 / 0, Beto 202 / 0, os 5 checks do relogin `PASS`) |
+| Aviso de reserva com os dados atuais | nenhum, em nenhuma subida |
+
+Uma execução extra do net_test, com contadores temporários, teve 1 falha no Beto: "mesma estação do servidor
+(verão)".
+- **O check:** compara a estação no relógio do mundo do cliente com a estação no horário real.
+- **Por que pode falhar sozinho:** nesse relógio, o cliente fica de 2,2 a 2,5 s atrás em todas as execuções desde a
+  Fase 1, e uma estação dura 1.020 s (`SeasonRules.LENGTH`). Se a troca de estação cai nessa janela, o check
+  falha.
+- **Hipótese, não verificada:** o log não tem horário para confirmar o cruzamento. O caminho do relógio
+  (`_server_clock` no `_enter_world`) não mudou. Nas 4 execuções limpas seguintes, não se repetiu.
+
+### 11.4 Verificações com contadores temporários (medido; removidos depois)
+
+| Verificação | Evidência |
+|---|---|
+| Preparo na subida, antes de qualquer conexão | no log, a montagem (`build`) e a linha "tabelas para a rede prontas" vêm **antes** do "ouvindo em UDP" e de todo "na seleção" |
+| O primeiro e os demais `_register` não montam nem validam | net_test: **5 de 5 `_register` com `cache=hit`**, inclusive o primeiro (Beto). A verificação levou de 3 a 8 µs e o RPC de 5 a 8 ms. Só 1 `build` por processo, na subida |
+| Nenhum envio duplicado | 5 conexões, 5 envios, nenhum no `_enter_world` (Fase 1) |
+| **Reserva durante o preparo** | cópia do worktree fora do repositório (`fb_copy`), com `progression.json` sem `quality_mult` e um `fake@fina` no `items.json`: na subida, o aviso de reserva e "310 de 310 itens"; o primeiro `_register` foi `cache=hit` com 310 itens. O cliente ficou com 310 itens e SHA final `46c7fd602407ba75`, **igual** ao das tabelas do servidor com esses dados |
+| Tabelas finais do cliente com os dados atuais | idênticas (SHA `53f9b126…`), como na seção 4.2 |
+
+A instrumentação saiu pelo mesmo script da seção 6, testado a seco antes. Os SHA-256 dos quatro arquivos de código
+voltaram aos registrados antes de inseri-la, e `grep -rn "TMP-4B"` não encontra nada.
+
+### 11.5 Antes e depois (medido, 1 bot, AOI ligada, 2 execuções de cada)
+
+"Antes" é a validação corrigida da seção 10, com a montagem no primeiro `_register`. "Depois" é com o preparo na
+subida.
+
+| Medida | Antes | Depois |
+|---|---|---|
+| **Tempo a mais na subida do servidor** | 0 (o custo ia para o primeiro login) | **256 a 316 ms** (8 subidas: os 2 benchmarks, os 4 net_test limpos, a execução com contadores e a cópia da reserva: 261, 268, 316, 264, 256, 257, 313 e 270 ms) |
+| **Pico de quadro na amostra do primeiro `_register` e envio das tabelas** | **304 / 273 ms** | **33 / 61 ms** |
+| Pico de quadro de toda a janela de entrada | 304 / 273 ms | 33 / 126 ms. Os 126 ms da execução 2 são da amostra t=8, quando o jogador fica pronto (`loading -> world`), e não do envio das tabelas |
+| Primeiro `_register`: montagem + validação | ~250 a 275 ms (seção 10.5) | **0**: `cache=hit`, de 3 a 8 µs |
+| ENet por peer na entrada | 0,39 / 0,40 MB | 0,37 / 0,47 MB. A execução 2 teve uma janela que incluiu mais tráfego depois do READY |
+| Payload | 357.272 B | **357.272 B** (309 itens) |
+
+**Sobre os critérios de aceitação desta etapa:**
+- **Nenhuma validação perdida:** atendido. É a mesma `pick_wire`, com a comparação corrigida da seção 10.
+- **Nenhum envio duplicado:** atendido.
+- **Nenhuma conexão antes de o cache estar pronto:** atendido. O preparo é síncrono e vem antes do socket UDP.
+- **Nenhum pico de 273 a 304 ms no primeiro login por causa do cache:** atendido. A amostra do envio caiu para 33 e
+  61 ms.
+- **Reserva da Fase 1 funcionando:** atendido. Unitários, mais a subida real com dados que a acionam.
+- **Tabelas finais do cliente idênticas:** atendido.
+- **Nenhuma regressão nos testes existentes:** atendido.
+
+**Limitações:**
+- A subida do servidor ficou de 256 a 316 ms mais longa.
+- O pico de entrada com 1 bot (amostra do READY) não foi isolado.
+- Com 8 bots, a comparação continua pendente (seção 4.4).
 
 **Aguardando a sua avaliação. A Fase 1B-b não foi iniciada.**

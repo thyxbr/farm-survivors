@@ -680,6 +680,13 @@ func _balance_wire() -> Dictionary:
 	return _balance_wire_cache
 
 
+## Servidor, na subida (Network.start_server), antes de abrir a porta UDP: monta e valida o payload do _balance
+## (~0,25 s com os dados atuais) para nenhum _register pagar isso. O _register só reaproveita (_balance_wire);
+## se Balance.tables trocar de instância depois, o _balance_wire refaz como antes.
+func server_prepare_balance() -> Dictionary:
+	return _balance_wire()
+
+
 ## Servidor: o peer saiu (esquece o relógio do relatório).
 func server_peer_gone(peer: int) -> void:
 	_last_report.erase(peer)

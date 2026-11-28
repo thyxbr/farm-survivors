@@ -238,6 +238,12 @@ func start_server() -> void:
 	else:
 		get_tree().quit(1)
 		return
+	# tabelas de balanceamento prontas para a rede ANTES de abrir a porta UDP: montagem e validação do payload
+	# do _balance ficam na subida, e nenhum _register as paga (o socket ainda não existe, ninguém conecta antes)
+	var t_wire := Time.get_ticks_msec()
+	var wire := Econ.server_prepare_balance()
+	print("[server] tabelas para a rede prontas em %d ms (%d de %d itens no payload)" % [Time.get_ticks_msec() - t_wire,
+		(wire.get("items", {}) as Dictionary).size(), Balance.tables.get_table("items").size()])
 	var peer := ENetMultiplayerPeer.new()
 	var err := peer.create_server(port, MAX_PLAYERS)
 	if err != OK:
