@@ -61,6 +61,17 @@ var _peer_msgs := {}   # peer -> mensagens
 var _recv := {}        # tipo -> contagem (cliente -> servidor)
 var _snap_last_bytes := 0
 var _snap_last_rows := 0
+## Área de interesse (só com ela ligada): linhas por jogador e montadas por envio, tempo do refresh, conjuntos e
+## o que iria às réplicas sintéticas.
+var _aoi_on := false
+var _aoi_peer_rows := {}   # peer -> linhas no último snapshot dele
+var _aoi_rows_hist: PackedFloat32Array = []
+var _aoi_built_hist: PackedFloat32Array = []
+var _aoi_refresh_us: PackedFloat32Array = []
+var _aoi_dirty_us: PackedFloat32Array = []
+var _aoi_observers := 0
+var _virtual := {}         # tipo -> {"count", "bytes"} (réplicas sintéticas: não enviado)
+var _virtual_rows: PackedFloat32Array = []
 var _samples: Array = []
 var _synth: Array = []          # [{"node": Player, "home": Vector3, "r": float, "a": float, "spd": float, "hit": float}]
 var _rng := RandomNumberGenerator.new()
@@ -127,6 +138,58 @@ func snapshot_built(rows: int, bytes: int, build_us: int) -> void:
 	_snap_build_us.append(build_us)
 
 
+# ---------------------------------------------------------------- área de interesse (Passo 2)
+## Snapshot por jogador (Network._send_enemy_snapshot_aoi): `per_peer` peer -> linhas mandadas a ele; `built`
+## linhas montadas neste envio (uma por monstro de algum conjunto). "rows"/"bytes" passam a ser a média por
+## jogador pronto, para comparar com o snapshot inteiro de antes.
+func aoi_snapshot(per_peer: Dictionary, built: int, build_us: int) -> void:
+	_aoi_on = true
+	var tot := 0
+	for pid in per_peer:
+		tot += int(per_peer[pid])
+		_aoi_peer_rows[pid] = int(per_peer[pid])
+	var avg := float(tot) / per_peer.size() if not per_peer.is_empty() else 0.0
+	_snap_last_rows = roundi(avg)
+	_snap_last_bytes = roundi(8 + avg * 11 * 4) if avg > 0.0 else 0
+	_aoi_rows_hist.append(avg)
+	_aoi_built_hist.append(built)
+	_snap_build_us.append(build_us)
+
+
+## Um refresh dos conjuntos (Network._aoi_update): `full` = o ciclo de todos; `observers` = jogadores + sintéticos.
+func aoi_refreshed(full: bool, observers: int, us: int) -> void:
+	_aoi_on = true
+	if full:
+		_aoi_refresh_us.append(us)
+		_aoi_observers = observers
+	else:
+		_aoi_dirty_us.append(us)
+
+
+## Mensagem que a AOI MANDARIA a uma réplica sintética (não é peer: nada sai). Conta à parte ("virtual").
+func virtual_sent(kind: String, count: int, payload: int) -> void:
+	if count <= 0:
+		return
+	var m: Dictionary = _virtual.get(kind, {"count": 0, "bytes": 0})
+	m.count += count
+	m.bytes += count * (payload + RPC_OVERHEAD)
+	_virtual[kind] = m
+
+
+func virtual_rows(rows: int) -> void:
+	_virtual_rows.append(rows)
+
+
+## Posição de cada réplica sintética (peer_id negativo -> posição), para a AOI calcular os conjuntos delas.
+func synth_observers() -> Dictionary:
+	var out := {}
+	for s in _synth:
+		var rp: Player = s.node
+		if is_instance_valid(rp):
+			out[rp.peer_id] = rp.global_position
+	return out
+
+
 # ---------------------------------------------------------------- quadro
 func _physics_process(_delta: float) -> void:
 	if not _started:
@@ -188,6 +251,9 @@ func _sample() -> void:
 		if pp != null:
 			info["rtt_ms"] = pp.get_statistic(ENetPacketPeer.PEER_ROUND_TRIP_TIME)
 			info["loss"] = pp.get_statistic(ENetPacketPeer.PEER_PACKET_LOSS) / float(ENetPacketPeer.PACKET_LOSS_SCALE)
+		if _aoi_on:
+			info["aoi_rows"] = int(_aoi_peer_rows.get(pid, 0))
+			info["aoi_set"] = Network.aoi.set_of(pid).size() if Network.aoi != null else 0
 		peers_info[str(pid)] = info
 	var row := {
 		"t": snappedf(_clock, 0.01), "label": label, "scenario": scenario, "warmup": _clock < warmup + 0.5,
@@ -214,6 +280,7 @@ func _sample() -> void:
 			"nodes": Performance.get_monitor(Performance.OBJECT_NODE_COUNT)},
 		"physics": {"active_objects": Performance.get_monitor(Performance.PHYSICS_3D_ACTIVE_OBJECTS),
 			"collision_pairs": Performance.get_monitor(Performance.PHYSICS_3D_COLLISION_PAIRS)},
+		"aoi": _aoi_sample(dt),
 	}
 	if _f != null:
 		_f.store_line(JSON.stringify(row))
@@ -233,6 +300,33 @@ func _sample() -> void:
 	_recv = {}
 	_peer_bytes = {}
 	_peer_msgs = {}
+	_aoi_rows_hist = PackedFloat32Array()
+	_aoi_built_hist = PackedFloat32Array()
+	_aoi_refresh_us = PackedFloat32Array()
+	_aoi_dirty_us = PackedFloat32Array()
+	_virtual = {}
+	_virtual_rows = PackedFloat32Array()
+
+
+## Bloco "aoi" da amostra: desligada = {"enabled": false}.
+func _aoi_sample(dt: float) -> Dictionary:
+	if Network.aoi == null:
+		return {"enabled": false}
+	var st: Dictionary = Network.aoi.stats()
+	var virt := {}
+	for k in _virtual:
+		virt[k] = {"msgs_s": _virtual[k].count / dt, "bytes_s": _virtual[k].bytes / dt}
+	var vbytes := 0.0
+	for k in _virtual:
+		vbytes += _virtual[k].bytes
+	var n_synth := _synth.size()
+	return {"enabled": true, "cell": Network.aoi.grid.cell, "enter": Network.aoi.enter_r, "exit": Network.aoi.exit_r,
+		"combat": Network.aoi.combat_r, "hz": Network.aoi_hz,
+		"tracked": st.tracked, "cells": st.cells, "set_avg": st.avg, "set_min": st.min, "set_max": st.max,
+		"rows_per_player": _stats(_aoi_rows_hist), "rows_built": _stats(_aoi_built_hist),
+		"refresh_us": _stats(_aoi_refresh_us), "dirty_refresh_us": _stats(_aoi_dirty_us), "observers": _aoi_observers,
+		"synthetic": {"observers": n_synth, "rows": _stats(_virtual_rows), "msgs": virt,
+			"bytes_s_per_observer": (vbytes / dt / n_synth) if n_synth > 0 else 0.0}}
 
 
 func _enemy_counts() -> Dictionary:
@@ -494,7 +588,19 @@ func _summary() -> Dictionary:
 		"memory_mb": {"static_avg": _avg(["memory", "static_mb"]), "static_peak": _max(["memory", "static_peak_mb"]),
 			"nodes": _avg(["memory", "nodes"])},
 		"estimate_current_code": est,
+		"aoi": _aoi_summary(),
 	}
+
+
+func _aoi_summary() -> Dictionary:
+	if _samples.is_empty() or not _samples[0].get("aoi", {}).get("enabled", false):
+		return {"enabled": false}
+	return {"enabled": true, "set_avg": _avg(["aoi", "set_avg"]), "set_max": _max(["aoi", "set_max"]),
+		"rows_per_player_avg": _avg(["aoi", "rows_per_player", "avg"]), "rows_built_avg": _avg(["aoi", "rows_built", "avg"]),
+		"refresh_us_avg": _avg(["aoi", "refresh_us", "avg"]), "refresh_us_max": _max(["aoi", "refresh_us", "max"]),
+		"dirty_refresh_us_avg": _avg(["aoi", "dirty_refresh_us", "avg"]), "cells_avg": _avg(["aoi", "cells"]),
+		"synthetic_rows_avg": _avg(["aoi", "synthetic", "rows", "avg"]),
+		"synthetic_kb_s_per_observer": _avg(["aoi", "synthetic", "bytes_s_per_observer"]) / 1024.0}
 
 
 func _min_fps() -> float:

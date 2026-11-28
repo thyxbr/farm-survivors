@@ -157,6 +157,7 @@ func _ready() -> void:
 	check(w.player.look["class"] == "bow", "arco equipado no personagem local")
 	check(Game.body == my_body() and KnightLook.body_of(w.player.model) == my_body(), "corpo local %s com o modelo dele" % my_body())
 	check(Network.enemies.size() >= 15, "inimigos replicados do servidor (%d)" % Network.enemies.size())
+	_check_aoi("entrada")
 	var e0: Enemy = Network.enemies.values()[0]
 	check(e0.puppet, "inimigos no cliente são réplicas")
 	print("[%s] fps cliente: %d" % [my_name, Engine.get_frames_per_second()])
@@ -529,6 +530,7 @@ func _test_burrow(w: Node) -> void:
 		w.player.invuln = 999.0
 		w.player.global_position = Regions.arrive_point("mina")
 		await wait(1.5)
+		_check_aoi("teleporte para a Geleira")
 		var mole: Enemy = null
 		var best := INF
 		for e in Network.enemies.values():
@@ -557,12 +559,17 @@ func _test_burrow(w: Node) -> void:
 				check(not mole.model.visible and mole.collision_layer == 0,
 					"réplica enterrada: modelo escondido e sem colisão")
 			# sai de perto: ela emerge pelo tempo (dig_max_secs) longe daqui, sem matar a Ana (morta não abre a
-			# fila da Horda, que vem depois)
-			w.player.global_position = mole.global_position + Vector3(40, 0.5, 0)
+			# fila da Horda, que vem depois). Os 40 m são para o centro da Geleira: para o lado de fora (+x) a Ana
+			# caía da borda do mapa e voltava à vila, e com a área de interesse dos monstros (Etapa 2, Passo 2) a
+			# réplica da Toupeira sai do cliente dela lá (antes o cliente tinha todos os monstros do mundo)
+			var away := Regions.origin("mina") - mole.global_position
+			away.y = 0.0
+			w.player.global_position = mole.global_position + away.normalized() * 40.0 + Vector3(0, 0.5, 0)
 			var out := await _wait_until(func() -> bool: return mole.model.visible, 8.0)
 			check(out and mole.collision_layer != 0, "réplica emerge: modelo e colisão de volta")
 		w.player.global_position = back
 		await wait(1.0)
+		_check_aoi("volta da Geleira")
 		w.player.invuln = 0.0
 		check(not w.player.dead, "Ana volta viva da Mina")
 	w.player.invuln = 0.0   # Beto também: a imunidade do campo e da vila acaba aqui, antes da Horda
@@ -1228,6 +1235,42 @@ func _test_reconnect_keeps_state() -> void:
 		"personagem igual depois de reconectar (ouro %d → %d, %d → %d espaços)" % [gold, Game.gold, inv.size(), Game.inventory.size()])
 	var sp = Game.spawn_position
 	check(w == null or (sp is Vector3 and sp.distance_to(pos) < 1.5), "posição em Valdoria volta do servidor (%s)" % str(sp))
+	# peer novo: o servidor manda de novo os monstros perto (área de interesse), sem os do mundo inteiro
+	check(await _wait_until(func() -> bool: return Network.enemies.size() > 0, 5.0), "monstros perto chegam depois de reconectar")
+	await wait(0.5)
+	_check_aoi("reconexão")
+
+
+## Área de interesse dos monstros (Etapa 2, Passo 2), vista do cliente: só há réplica de monstro perto (nenhuma
+## de outro mapa nem "fantasma" de onde o jogador estava antes de um teleporte), nenhuma réplica inválida em
+## Network.enemies e nenhum net_id repetido em dois nós. 230 m = a saída em combate (220 m) com folga.
+func _check_aoi(label: String) -> void:
+	var w := Network.world
+	if w == null or w.get("player") == null:
+		return
+	var me: Vector3 = w.player.global_position
+	var far := 0
+	var worst := 0.0
+	var invalid := 0
+	for net_id in Network.enemies:
+		var e = Network.enemies[net_id]
+		if not is_instance_valid(e):
+			invalid += 1
+			continue
+		var d := Vector2(e._net_pos.x - me.x, e._net_pos.z - me.z).length()
+		worst = maxf(worst, d)
+		if d > 230.0:
+			far += 1
+	var count := {}
+	var dup := 0
+	for e in get_tree().get_nodes_in_group("enemies"):
+		if e is Enemy and e.puppet and not e.dead and e.net_id > 0:
+			count[e.net_id] = int(count.get(e.net_id, 0)) + 1
+			if count[e.net_id] == 2:
+				dup += 1
+	check(far == 0 and invalid == 0 and dup == 0,
+		"AOI (%s): %d monstros, nenhum longe (%d além de 230 m, o mais longe a %.0f m), %d inválidos, %d repetidos" % [
+			label, Network.enemies.size(), far, worst, invalid, dup])
 
 
 # ---------------------------------------------------------------- conta e sessão

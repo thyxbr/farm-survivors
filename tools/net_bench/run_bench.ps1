@@ -16,7 +16,8 @@ param(
 	[int]$Warmup = 20,
 	[int]$Port = 7795,
 	[int]$HttpPort = 8795,
-	[string]$TemplateDb = ""   # banco-modelo com as contas dos bots (seed_accounts.ps1); vazio = banco novo
+	[string]$TemplateDb = "",   # banco-modelo com as contas dos bots (seed_accounts.ps1); vazio = banco novo
+	[string]$ExtraArgs = ""     # argumentos a mais do servidor, separados por espaço (ex.: "--aoi=off", Passo 2)
 )
 $ErrorActionPreference = "Stop"
 $inv = [Globalization.CultureInfo]::InvariantCulture
@@ -35,6 +36,7 @@ $serverArgs = @("--headless", "--path", "`"$proj`"", "--", "--server", "--port=$
 	"--db=`"$db`"", "--test", "--metrics=`"$metrics`"", "--metrics-interval=5",
 	"--metrics-duration=$Duration", "--metrics-warmup=$Warmup", "--metrics-label=$Name",
 	"--bench-synth=$Synth", "--bench-scenario=$Scenario")
+if ($ExtraArgs.Trim() -ne "") { $serverArgs += $ExtraArgs.Trim() -split "\s+" }
 $null = Start-Process -FilePath $Godot -ArgumentList $serverArgs -PassThru -NoNewWindow `
 	-RedirectStandardOutput (Join-Path $OutDir "$Name.server.log") -RedirectStandardError (Join-Path $OutDir "$Name.server.err")
 
