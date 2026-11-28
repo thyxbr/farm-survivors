@@ -90,6 +90,8 @@ var db_path := ""
 var admin_users := PackedStringArray()
 
 var _next_enemy_id := 1
+## Servidor com `--metrics=<arquivo>`: instrumentação (scripts/server/server_metrics.gd); null = desligada.
+var metrics: Node = null
 var snapshots_received := 0
 var _stats_t := 0.0
 var _snapshots_sent := 0
@@ -227,6 +229,9 @@ func start_server() -> void:
 	multiplayer.multiplayer_peer = peer
 	mode = Mode.SERVER
 	Engine.max_fps = 60
+	if Array(OS.get_cmdline_user_args()).any(func(a: String) -> bool: return a.begins_with("--metrics=")):
+		metrics = load("res://scripts/server/server_metrics.gd").new()
+		add_child(metrics)
 	print("[server] Ecos de Valdoria v%s ouvindo em UDP %d (máx. %d jogadores)" % [version(), port, MAX_PLAYERS])
 	get_tree().change_scene_to_file(WORLD_SCENE)
 
@@ -639,9 +644,12 @@ func server_register_enemy(e: Enemy) -> void:
 	e.net_id = _next_enemy_id
 	_next_enemy_id += 1
 	enemies[e.net_id] = e
-	for pid in _enemy_peers(e):
+	var to := _enemy_peers(e)
+	for pid in to:
 		_enemy_spawned.rpc_id(pid, e.net_id, e.kind, e.global_position, e.model.rotation.y, e.max_hp, e.hp, _enemy_flags(e), e.level,
 			e.area)
+	if metrics:
+		metrics.sent_args("enemy_spawned", to, [e.net_id, e.kind, e.global_position, 0.0, e.max_hp, e.hp, 0, e.level, e.area])
 
 
 ## Bits do spawn: 1 = horda, 2 = elite (da horda ou do mundo).
@@ -697,28 +705,38 @@ func server_enemy_killed(e: Enemy) -> void:
 						"color": Color(0.7, 0.85, 1.0)}])
 			if r.loot:
 				_kill_reward.rpc_id(pid, e.kind, int(r.xp), pos)
-	for pid in _enemy_peers(e):
+	var to := _enemy_peers(e)
+	for pid in to:
 		_enemy_died.rpc_id(pid, e.net_id)
+	if metrics:
+		metrics.sent_args("enemy_died", to, [e.net_id])
 
 
 ## Monstro abatido pela guarda da vila (Enemy.guard_kill): ninguém ganha nada, as réplicas só veem a morte.
 func server_enemy_guard_killed(e: Enemy) -> void:
-	for pid in _enemy_peers(e):
+	var to := _enemy_peers(e)
+	for pid in to:
 		_enemy_guarded.rpc_id(pid, e.net_id)
+	if metrics:
+		metrics.sent_args("enemy_guarded", to, [e.net_id])
 
 
 ## Inimigo que some sem morrer (guarda de covil que voltou a dormir): sem recompensa, só sai das réplicas.
 func server_enemy_despawn(e: Enemy) -> void:
 	if e.net_id == 0:
 		return
-	for pid in _enemy_peers(e):
+	var to := _enemy_peers(e)
+	for pid in to:
 		_enemy_gone.rpc_id(pid, e.net_id)
+	if metrics:
+		metrics.sent_args("enemy_gone", to, [e.net_id])
 	unregister_enemy(e)
 
 
 func _send_enemy_snapshot() -> void:
 	if enemies.is_empty():
 		return
+	var t0 := Time.get_ticks_usec() if metrics else 0
 	var snap_world := PackedFloat32Array()
 	for net_id in enemies:
 		var e: Enemy = enemies[net_id]
@@ -752,10 +770,14 @@ func _send_enemy_snapshot() -> void:
 		snap_world.append_array(row)
 	if snap_world.is_empty():
 		return
+	if metrics:
+		metrics.snapshot_built(snap_world.size() / SNAP_STRIDE, 8 + snap_world.size() * 4, Time.get_ticks_usec() - t0)
 	var peers := _ready_peers()
 	if peers.is_empty():
 		return
 	_snapshots_sent += 1
+	if metrics:
+		metrics.sent("enemy_snapshot", peers, 8 + snap_world.size() * 4)
 	for pid in peers:
 		_enemy_snapshot.rpc_id(pid, snap_world)
 
@@ -801,8 +823,11 @@ func _taunt_enemy(net_id: int, hold: float, secs: float) -> void:
 ## acerto de cliente e pelos pulsos de status (StatusEffects), que rodam aqui.
 func server_show_hit(e: Enemy, amount: float, mix, crit := false) -> void:
 	var em := e.element_mult(mix)
-	for pid in _enemy_peers(e):
+	var to := _enemy_peers(e)
+	for pid in to:
 		_enemy_hit_fx.rpc_id(pid, e.net_id, e.incoming(amount) * em, crit, em)
+	if metrics:
+		metrics.sent_args("enemy_hit_fx", to, [e.net_id, amount, crit, em])
 
 
 ## Status elemental pedido por um cliente (Enemy.apply_status): mesmas conferências de um acerto (zona e
@@ -984,9 +1009,15 @@ func _player_state(pos: Vector3, yaw: float, vel: Vector3, flags: int, combo: in
 		return
 	var zone := zone_of(id)
 	_apply_remote_state(id, pos, yaw, vel, flags, combo, attack_t)
+	var to: Array = []
 	for pid in zone_peers(zone):
 		if pid != id:
 			_player_state_relay.rpc_id(pid, id, pos, yaw, vel, flags, combo, attack_t)
+			if metrics:
+				to.append(pid)
+	if metrics:
+		metrics.received("player_state")
+		metrics.sent_args("player_state_relay", to, [id, pos, yaw, vel, flags, combo, attack_t])
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -1000,9 +1031,14 @@ func _player_look(look: Dictionary) -> void:
 
 func _relay_look(id: int) -> void:
 	_apply_remote_look(id)
+	var to: Array = []
 	for pid in _all_peers():
 		if pid != id:
 			_player_look_relay.rpc_id(pid, id, players[id].look)
+			if metrics:
+				to.append(pid)
+	if metrics:
+		metrics.sent_args("player_look_relay", to, [id, players[id].look])
 
 
 ## Servidor: o equipamento ou o encanto do peer mudou (encantou, equipou ou desequipou): refaz o
@@ -1123,9 +1159,15 @@ func _player_event(kind: String, a: Vector3, b: Vector3) -> void:
 		var srp: Player = remote_players.get(id)
 		if srp and is_instance_valid(srp):
 			srp.play_remote_event(kind, a, b)
+	var to: Array = []
 	for pid in zone_peers(zone_of(id)):
 		if pid != id:
 			_player_event_relay.rpc_id(pid, id, kind, a, b)
+			if metrics:
+				to.append(pid)
+	if metrics:
+		metrics.received("player_event")
+		metrics.sent_args("player_event_relay", to, [id, kind, a, b])
 
 
 # ================================================================ cliente
@@ -1922,9 +1964,14 @@ func _chat_send(text: String) -> void:
 	var from: String = players[id].name
 	print("[chat] %s: %s" % [from, t])
 	# o chat é do servidor inteiro
+	var to: Array = []
 	for pid in _all_peers():
 		if players[pid].ready:
 			_chat_msg.rpc_id(pid, from, t)
+			if metrics:
+				to.append(pid)
+	if metrics:
+		metrics.sent_args("chat_msg", to, [from, t])
 
 
 ## Servidor: anti-spam do chat (vale também para os sussurros do Social). false = avisou o peer e recusou.
