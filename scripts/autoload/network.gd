@@ -430,7 +430,8 @@ func _enter_world(id: int, char_id: int) -> void:
 		"title": _title_of(char_id)}
 	print("[server] %s entrou com %s (personagem %d, peer %d, conta %d, %d online)" % [sel.name, shown, char_id, id,
 		sel.account, players.size()])
-	# tabelas e personagem antes do _accepted (mesmo canal confiável: chegam antes da troca de cena)
+	# personagem antes do _accepted (mesmo canal confiável: chega antes da troca de cena); as tabelas já foram no
+	# _register desta conexão (Econ.server_send_balance)
 	Econ.server_send_initial(id, char_id)
 	Weather.server_send_clock(id)   # estação, hora do jogo e clima pelo relógio do servidor
 	_accepted.rpc_id(id, players)
