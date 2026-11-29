@@ -309,7 +309,9 @@ func _ready() -> void:
 	model.scale = Vector3.ONE * data.scale * size_mult
 	add_child(model)
 	if not model.find_children("*", "Skeleton3D", true, false).is_empty():
-		PivotSkin.ensure(model)    # malha com pele (monstro gerado por IA): os ossos seguem os pivôs animados
+		var skin := PivotSkin.ensure(model)    # malha com pele (monstro gerado por IA): os ossos seguem os pivôs animados
+		if _headless_server():
+			skin.set_process(false)   # servidor dedicado: o osso só desenha a malha, e a lógica não lê osso nenhum
 	if elite:
 		_make_elite_glow()
 	for n in ["LegL", "LegR", "ArmL", "ArmR", "Body", "Head", "Tail", "Jaw", "Drill"]:   # Tail e Jaw: raptor e lobo; Drill: toupeira
@@ -415,6 +417,7 @@ func _ready() -> void:
 		summoned = true   # o Forjador não chama lacaios ao enfurecer: a fase 2 dele é o superaquecimento
 	if data.get("ai", "") == "blizzard":
 		summoned = true   # a Sentinela não chama lacaios na fúria: a fase 2 dela é a nevasca
+	_pose_off = _headless_server() and not (weapon in POSE_FEEDS_LOGIC)
 	if Network.is_server():
 		Network.server_register_enemy(self)
 
@@ -2765,9 +2768,22 @@ var _anim_every := 1
 var _anim_n := 0
 var _anim_acc := 0.0
 var _anim_lod_t := 0.0
+## Servidor dedicado (headless): a pose não é calculada, porque ninguém vê a tela daqui. O cliente anima a
+## réplica pelo snapshot (estado, attack_timer, tipo do golpe e direção), e golpe, dano, cooldown e morte saem do
+## FSM pelo attack_timer e _hit_time, nunca da animação. A exceção são as armas de POSE_FEEDS_LOGIC: a flecha e o
+## raio saem da pose do arco e do cajado neste quadro (_muzzle), então esses humanoides seguem animando como antes.
+const POSE_FEEDS_LOGIC := ["bow", "staff"]
+var _pose_off := false
+
+
+## Servidor dedicado sem tela (o modo do servidor de produção). O smoke e o cliente headless não entram aqui.
+func _headless_server() -> bool:
+	return Network.is_server() and DisplayServer.get_name() == "headless"
 
 
 func _animate_lod(delta: float, hspeed: float) -> void:
+	if _pose_off:
+		return
 	_anim_lod_t -= delta
 	if _anim_lod_t <= 0.0:
 		_anim_lod_t = ANIM_LOD_CHECK
