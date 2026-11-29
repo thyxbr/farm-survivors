@@ -23,6 +23,9 @@ static var TYPES: Dictionary = {}
 @export var kind := "slime"
 ## Desafio da Horda: persegue sempre o jogador, não volta para casa e não dá XP/loot do RPG.
 var horde := false
+## Abate sem prêmio no solo (arena de combate, tools/combat_arena.gd): sem XP, loot, missão nem bestiário. A IA é
+## a de sempre (diferente de `horde`).
+var no_rewards := false
 var hp_mult := 1.0
 var dmg_mult := 1.0
 var speed_mult := 1.0
@@ -2497,7 +2500,7 @@ func _die() -> void:
 	if Network.is_server():
 		# XP, missões e loot de cada jogador que acertou: o servidor concede (CharacterService + pickups)
 		Network.server_enemy_killed(self)
-	elif not horde:
+	elif not horde and not no_rewards:
 		# solo: XP, missão e o chefe derrotado (king_dead) ficam com as regras (Econ.kill)
 		# o loot sai antes do abate: o bestiário registra o espólio que caiu
 		var drops := drop_loot(get_parent(), kind, global_position, true, level, elite, is_boss)

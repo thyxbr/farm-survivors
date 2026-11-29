@@ -830,7 +830,7 @@ func close_ui() -> void:
 ## `-- --introdemo` força a abertura num personagem novo descartável (para capturas).
 func _play_intro() -> void:
 	var args := OS.get_cmdline_user_args()
-	if DisplayServer.get_name() == "headless" or "--smoketest" in args or "--nointro" in args \
+	if DisplayServer.get_name() == "headless" or "--smoketest" in args or "--nointro" in args or "--combatarena" in args \
 			or Array(args).any(func(a: String) -> bool: return a.begins_with("--nettest")):
 		return
 	await get_tree().create_timer(0.3).timeout
