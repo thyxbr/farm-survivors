@@ -4,7 +4,8 @@ extends RefCounted
 ## tools/weapon_shot.gd (foto de modelo no Godot) use exatamente a mesma luz do jogo.
 
 
-static func build(parent: Node) -> void:
+## soft = luz suave do cenário novo (EnvV2.soft_light) por cima, depois do ajuste toon.
+static func build(parent: Node, soft := false) -> void:
 	# Guia de estilo (docs/PROMPT_LOWPOLY.md §6): sol quente a ~45°, ambiente frio a 30–40%,
 	# contraluz fraca. Tudo barato: uma sombra só (a do sol, 2 cascatas), contraluz sem sombra.
 	var env := Environment.new()
@@ -80,6 +81,8 @@ static func build(parent: Node) -> void:
 	parent.add_child(rim)
 	if ToonLook.enabled():
 		_toon_tune(env, sun, rim)
+	if soft:
+		EnvV2.soft_light(env, sun)
 
 
 ## Estilo desenhado (docs/ESTILO_TOON.md, "Luz e pós-processo"): o ambiente acima foi calibrado para o

@@ -151,11 +151,18 @@ static func tree_key(pos: Vector3) -> Vector2i:
 
 ## Modelo + colisão simples + pegada sem capim, como o prop() do mundo, dentro do próprio nó.
 static func _prop(w: Node3D, p: MapProp) -> void:
-	var inst: Node3D = (load(MapProp.model_path(p.model)) as PackedScene).instantiate()
+	var inst: Node3D
+	# cenário novo (EnvV2): a árvore natural entra no lugar do modelo antigo, no mesmo lugar da árvore de nós
+	# (a coleta de madeira usa este filho como o visual), em todos os mapas; o `tint` entra nas cores da variante.
+	if EnvV2.trees_enabled() and EnvV2.swaps_tree(p.model):
+		inst = EnvV2.make_tree(p.model, p.global_position, p.tint)
+	else:
+		inst = (load(MapProp.model_path(p.model)) as PackedScene).instantiate()
 	p.add_child(inst)
 	if p.model.begins_with("tree_") and "tree_props" in w:
 		w.tree_props[tree_key(p.global_position)] = p   # vira nó de coleta (world._setup_resource_nodes)
-	p.apply_tint(inst)
+	if inst.name != EnvV2.TREE_NODE:
+		p.apply_tint(inst)   # a árvore nova já veio pintada (o material liso da tinta apagaria a copa)
 	var s := p.scale.x
 	_set_range(p, inst, s)
 	var pos := p.global_position
@@ -193,10 +200,11 @@ static var _model_size := {}      # modelo -> lado maior da peça, em metros, se
 
 
 static func _set_range(p: MapProp, inst: Node3D, s: float) -> void:
+	var key := p.model + ("_v2" if inst.name == EnvV2.TREE_NODE else "")   # árvore nova tem outro tamanho
 	var meshes := inst.find_children("*", "MeshInstance3D", true, false)
 	if inst is MeshInstance3D:
 		meshes.append(inst)
-	if not _model_size.has(p.model):
+	if not _model_size.has(key):
 		var box := AABB()
 		var first := true
 		var inv := inst.global_transform.affine_inverse()
@@ -206,8 +214,8 @@ static func _set_range(p: MapProp, inst: Node3D, s: float) -> void:
 			var b: AABB = (inv * mi.global_transform) * mi.get_aabb()
 			box = b if first else box.merge(b)
 			first = false
-		_model_size[p.model] = box.get_longest_axis_size()
-	var reach: float = maxf(RANGE_MIN, float(_model_size[p.model]) * s * RANGE_PER_M)
+		_model_size[key] = box.get_longest_axis_size()
+	var reach: float = maxf(RANGE_MIN, float(_model_size[key]) * s * RANGE_PER_M)
 	if reach >= RANGE_MAX:
 		return
 	for mi: MeshInstance3D in meshes:

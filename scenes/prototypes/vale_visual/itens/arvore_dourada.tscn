@@ -1,0 +1,18 @@
+[gd_scene format=3]
+
+[ext_resource type="ArrayMesh" path="res://assets/env_v2/trees/arvore_dourada.res" id="1_tejwl"]
+
+[sub_resource type="CylinderShape3D" id="CylinderShape3D_01kd5"]
+height = 3.2
+radius = 0.32
+
+[node name="arvore_dourada" type="Node3D" unique_id=848430798]
+
+[node name="Modelo" type="MeshInstance3D" parent="." unique_id=738554372]
+mesh = ExtResource("1_tejwl")
+
+[node name="Tronco" type="StaticBody3D" parent="." unique_id=1771900727]
+
+[node name="@CollisionShape3D@57" type="CollisionShape3D" parent="Tronco" unique_id=73565304]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.6, 0)
+shape = SubResource("CylinderShape3D_01kd5")
