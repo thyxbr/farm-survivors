@@ -385,6 +385,7 @@ func _ready_remote() -> void:
 	# sem colisão: a réplica só mostra onde o outro jogador está
 	collision_layer = 0
 	collision_mask = 0
+	_pose_off = Network.is_server() and DisplayServer.get_name() == "headless"
 	_build_model()
 	_net_pos = position
 	_snap_visuals()
@@ -1923,6 +1924,10 @@ var _slash_done := false
 var _slash_el := ""         ## elemento do encantamento da arma: dá a cor do corte
 var _swing_from := {}       ## pose do corpo quando o golpe do combo com escudo começou (KnightAnim.capture_pose)
 var _recover_t := -1.0      ## s desde que o combo com escudo parou (volta à locomoção); < 0 = fora da volta
+## Réplica no servidor dedicado headless (o mesmo critério da pose dos monstros em enemy.gd): o _animate não roda,
+## porque ninguém vê a tela daqui e nenhuma lógica do servidor lê a pose. Interpolação, yaw, timers, morte e o
+## tick da habilidade (Égide) seguem em _remote_process. Cliente, offline e o jogador local não mudam.
+var _pose_off := false
 
 
 func _update_equipment_visual() -> void:
@@ -2075,7 +2080,8 @@ func _remote_process(delta: float) -> void:
 		attack_timer = minf(attack_timer + delta, _swing_time(combo))
 	if drawing:
 		draw_t = min(draw_t + delta, BOW_FULL)
-	_animate(delta)
+	if not _pose_off:
+		_animate(delta)
 
 
 ## Emote do jogador local (teclas 1–3 na praça): toca aqui e avisa os outros pelo _player_event.
