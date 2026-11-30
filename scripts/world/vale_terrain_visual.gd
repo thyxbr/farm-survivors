@@ -29,14 +29,15 @@ func build(world_origin: Vector3) -> void:
 	var t: Terrain3D = ClassDB.instantiate("Terrain3D")
 	t.name = "Terrain3D"
 	t.vertex_spacing = 1.0
-	# material e texturas ANTES do add_child: ao entrar na árvore sem material o Terrain3D cria um padrão, e
+	# material ANTES do add_child: ao entrar na árvore sem material o Terrain3D cria um padrão, e
 	# trocá-lo depois gera 576 erros "material is null" no RenderingServer
 	t.material = load(MATERIAL)
-	t.assets = load(ASSETS)
 	add_child(t)
-	# depois do add_child: antes de entrar na árvore o Terrain3D refaz a colisão e perde esses ajustes
+	# depois do add_child: antes de entrar na árvore o Terrain3D refaz a colisão e perde esses ajustes, e as
+	# texturas (assets) postas antes ficam com a lista vazia (chão xadrez de depuração)
 	t.collision_mode = 0   # DISABLED
 	t.region_size = Terrain3D.SIZE_512
+	t.assets = load(ASSETS)
 	t.data_directory = DATA
 	terrain = t
 	_follow_camera()
