@@ -18,6 +18,9 @@ const TELEPORT := 3.0
 
 var _mat: ShaderMaterial
 var _body: CollisionObject3D
+## Só marca onde o chão está até esta altura (I4: o chão do .vhm inclui os morros, mas o visual deles ainda é a
+## malha antiga; ground.gd põe 0,02 para marcar só no chão plano, como antes). INF = em todo o corpo.
+var max_y := INF
 var _next := 0
 var _clock := 0.0
 ## id do jogador -> {pos, acc, side}
@@ -104,7 +107,7 @@ func _stamp(at: Vector3, dir: Vector2, side: int) -> void:
 	if hit.is_empty() or hit.collider != _body:
 		return
 	var y: float = hit.position.y
-	if at.y - y > MAX_GAP:
+	if at.y - y > MAX_GAP or y > max_y:
 		return
 	# fora de Valdoria/praça não há clima no chão (o shader recebe 0): marca de chão seco
 	var s: Dictionary = Weather.state if Weather.fx != null else {}

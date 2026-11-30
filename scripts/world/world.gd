@@ -301,6 +301,12 @@ func _light(parent: Node3D, local: Vector3, color: Color, energy: float, rng_ran
 ## construções da vila (VillageBuilding) montam aqui as casas e lojas, com os donos e as portas do Natal.
 func _load_vale() -> void:
 	maps["vila"] = MapLoader.build(self, "vila")
+	# chão do .vhm (I4): onde os monstros são simulados, quem ficar embaixo do terreno volta para cima
+	if has_server_enemies() and ground != null and ground.get("vhm") != null:
+		var guard: Node = load("res://scripts/world/vale_fall_guard.gd").new()
+		guard.name = "ValeFallGuard"
+		guard.ground = ground
+		add_child(guard)
 	VILLAGE_SPAWN = landmarks.get("village_spawn", VILLAGE_SPAWN)
 	RUINS = landmarks.get("ruins", RUINS)
 	CAMP = landmarks.get("camp", CAMP)

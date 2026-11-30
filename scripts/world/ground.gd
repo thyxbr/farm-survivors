@@ -49,6 +49,11 @@ var _river := PackedVector4Array()   # rios (MapRiver): (x, z, meia largura sem 
 var env_v2 := false
 ## Árvores novas na serra (EnvV2, em todos os mapas): pinheiros, árvores do pântano, de gelo e secas da encosta.
 var trees_v2 := false
+## Mapa de altura do mapa (scripts/world/vale_heightmap.gd, posto pelo MapRoot antes do setup; I4): com ele, a
+## altura (height_at) e a colisão vêm do .vhm, igual no cliente, no solo e no servidor, e a caixa plana e os morros
+## côncavos saem. null = chão antigo (fórmula + caixa + morros côncavos). O visual continua o da fórmula.
+var vhm = null
+var _vhm_body: StaticBody3D
 var _mat: ShaderMaterial
 var _noise_tex: NoiseTexture2D
 
@@ -78,18 +83,24 @@ func setup(map_half: float) -> void:
 	ground.material_override = _mat
 	add_child(ground)
 	var body := StaticBody3D.new()
-	var cs := CollisionShape3D.new()
-	var box := BoxShape3D.new()
-	box.size = Vector3(half * 2.6, 1, half * 2.6)
-	cs.shape = box
-	cs.position.y = -0.5
-	body.add_child(cs)
+	if vhm == null:
+		var cs := CollisionShape3D.new()
+		var box := BoxShape3D.new()
+		box.size = Vector3(half * 2.6, 1, half * 2.6)
+		cs.shape = box
+		cs.position.y = -0.5
+		body.add_child(cs)
+	else:
+		body.name = "ChaoVHM"   # os blocos de HeightMapShape3D entram no build_terrain (quem só consulta a altura não paga)
+		_vhm_body = body
 	add_child(body)
 	# pegadas: só no jogo com tela; por load() porque o chão também é lido sem autoload (MapData, editor)
 	if DisplayServer.get_name() != "headless" and not Engine.is_editor_hint():
 		var prints: Node = load("res://scripts/world/footprints.gd").new()
 		add_child(prints)
 		prints.setup(_noise_tex, body)
+		if vhm != null:
+			prints.max_y = 0.02   # só no chão plano, como antes: o visual dos morros ainda é a malha antiga
 	_push()
 
 
@@ -240,9 +251,27 @@ func _on_pass_road(x: float, z: float) -> bool:
 	return out > PASS_BEND - 8.0 and out < PASS_LEN + 6.0 and absf(x - _pass_center(out)) < 3.2
 
 
-## Altura do terreno em (x, z); 0 no chão plano.
+## Altura do terreno em (x, z) do mapa; 0 no chão plano. Com o .vhm (vhm != null) é a dele, a mesma da colisão.
 func height_at(x: float, z: float) -> float:
+	if vhm != null:
+		var h: float = vhm.height_at(x + world_offset.x, z + world_offset.y)
+		if not is_nan(h):
+			return h
+	return _formula_h(x, z)
+
+
+## Altura pela fórmula (morros e serra): é o que o .vhm guarda nos vértices e o que a malha visual antiga desenha.
+func _formula_h(x: float, z: float) -> float:
 	return maxf(_peak_h(x, z), _ring_h(x, z))
+
+
+## Inclinação pela fórmula: decide capim e árvores da serra no visual antigo (igual a antes da I4).
+func _visual_slope(x: float, z: float) -> float:
+	var e := 0.75
+	var dx := _formula_h(x + e, z) - _formula_h(x - e, z)
+	var dz := _formula_h(x, z + e) - _formula_h(x, z - e)
+	var n := Vector3(-dx, 2.0 * e, -dz).normalized()
+	return 1.0 - n.y
 
 
 ## Inclinação (0 = plano, 1 = vertical) pela diferença de alturas em volta.
@@ -303,9 +332,12 @@ func _ring_h(x: float, z: float) -> float:
 ## add_mountain/border_mountains.
 func build_terrain() -> void:
 	var visual := DisplayServer.get_name() != "headless"
+	if vhm != null and _vhm_body != null and _vhm_body.get_child_count() == 0:
+		vhm.add_collision(_vhm_body, Vector3(world_offset.x, 0.0, world_offset.y))
 	for pk in _peaks:
 		var r := pk.z + 1.0
-		_terrain_grid(Rect2(pk.x - r, pk.y - r, r * 2.0, r * 2.0), 1.6, false, true, visual)
+		if vhm == null or visual:   # com o .vhm a colisão dos morros é dele: aqui só a malha visual antiga
+			_terrain_grid(Rect2(pk.x - r, pk.y - r, r * 2.0, r * 2.0), 1.6, false, vhm == null, visual)
 	if _ring_height > 0.0 and visual:
 		var ext := half + 150.0
 		_terrain_grid(Rect2(-ext, -ext, ext * 2.0, ext * 2.0), 5.0, true, false, true)
@@ -457,7 +489,7 @@ func _ring_forest() -> void:
 		if out < 2.0:
 			continue
 		var h := _ring_h(p.x, p.y)
-		if h > _ring_height * 0.5 or slope_at(p.x, p.y) > 0.4:
+		if h > _ring_height * 0.5 or _visual_slope(p.x, p.y) > 0.4:
 			continue
 		if _pass_k(p.x, p.y, out) < 0.35:
 			continue   # o fundo da passagem do sul fica livre (a estrada passa por ali)
@@ -733,7 +765,7 @@ func _ground_y(p: Vector2) -> float:
 	var h := _peak_h(p.x, p.y)
 	if h < 0.05:
 		return 0.0
-	if h > 6.0 or slope_at(p.x, p.y) > 0.35:   # capim só no pé do morro (de longe vira névoa)
+	if h > 6.0 or _visual_slope(p.x, p.y) > 0.35:   # capim só no pé do morro (de longe vira névoa)
 		return -1.0
 	return h - MTN_SINK - 0.03
 
