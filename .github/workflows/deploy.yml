@@ -52,6 +52,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # terreno do continente (Git LFS, com cache): só baixa e confere se houver dados de terreno
+      - uses: ./.github/actions/lfs-terreno
+
       - name: Cache do Godot
         id: cache
         uses: actions/cache@v4
@@ -154,6 +157,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # histórico e tags, para comparar com a última release
+
+      # terreno do continente (Git LFS, com cache): o cliente exportado leva o terreno
+      - uses: ./.github/actions/lfs-terreno
 
       # A versão é numerada aqui, no merge, e não nos PRs: dois PRs abertos ao mesmo tempo escolhiam o mesmo
       # número e conflitavam. Regra: se algo do jogo (fora de docs/testes/CI/ferramentas) mudou desde a tag da

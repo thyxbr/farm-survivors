@@ -1,0 +1,38 @@
+name: Terreno do continente (Git LFS)
+description: >
+  Baixa do Git LFS só os dados do Terrain3D do continente (scenes/continente/terrain/), com cache dos objetos
+  (cada download conta na cota mensal de banda do LFS do dono do repositório), e confere os arquivos contra o
+  manifesto versionado. Sem dados de terreno no repositório, não faz nada. Use depois do actions/checkout.
+runs:
+  using: composite
+  steps:
+    - name: Lista dos objetos LFS do terreno
+      shell: bash
+      run: |
+        mkdir -p .godot
+        git lfs ls-files --long --include="scenes/continente/terrain/**" | cut -d' ' -f1 | sort > .godot/lfs-terreno.txt
+        echo "objetos LFS do terreno: $(grep -c . .godot/lfs-terreno.txt || true)"
+
+    - name: Cache dos objetos LFS do terreno
+      uses: actions/cache@v4
+      with:
+        path: .git/lfs/objects
+        key: lfs-terreno-${{ hashFiles('.godot/lfs-terreno.txt') }}
+
+    - name: Baixar os dados do terreno
+      shell: bash
+      run: |
+        if [ -s .godot/lfs-terreno.txt ]; then
+          git lfs pull --include="scenes/continente/terrain/**"
+        else
+          echo "sem objetos LFS de terreno"
+        fi
+
+    - name: Conferir os dados do terreno
+      shell: bash
+      run: |
+        if [ -f scenes/continente/terrain/terrain_manifest.sha256 ]; then
+          bash tools/check_terrain_data.sh
+        else
+          echo "sem dados de terreno no repositório ainda"
+        fi

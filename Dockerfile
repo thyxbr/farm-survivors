@@ -24,6 +24,13 @@ RUN useradd --create-home valdoria \
  && chown valdoria:valdoria /game /data
 WORKDIR /game
 COPY --chown=valdoria:valdoria . .
+# terreno do continente (opção B): o heightmap.vhm vem do git normal; se vier diferente do manifesto (ou um
+# ponteiro do Git LFS), o build para aqui em vez de subir um servidor sem altura. Aceita as linhas do sha256sum
+# nos modos texto ("hash  arquivo") e binário ("hash *arquivo") e manifesto com CRLF.
+RUN d=scenes/continente/terrain; if [ -f "$d/terrain_manifest.sha256" ]; then \
+      (cd "$d" && tr -d '\r' < terrain_manifest.sha256 \
+        | grep -E '^[0-9a-fA-F]{64} [ *]heightmap\.vhm$' | sha256sum -c --strict -); \
+    fi
 # o Godot grava o cache de import em /game/.godot: a pasta precisa ser do usuário
 USER valdoria
 
