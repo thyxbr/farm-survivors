@@ -1,0 +1,24 @@
+{
+  "files": [
+    "terrain3d-01-01.res",
+    "terrain3d-01_00.res",
+    "terrain3d_00-01.res",
+    "terrain3d_00_00.res"
+  ],
+  "formula_max": 91.3151950441394,
+  "formula_min": 0.0,
+  "formula_ms": 5319,
+  "godot": "4.7.2-stable (official)",
+  "region_locations": [
+    "(-1, -1)",
+    "(-1, 0)",
+    "(0, -1)",
+    "(0, 0)"
+  ],
+  "regions": 4,
+  "river_hole_vertices": 2382,
+  "terrain3d": 3,
+  "total_ms": 6813,
+  "vhm_vs_get_height_20000_max": 0.0,
+  "vhm_vs_get_height_nan": 0
+}
