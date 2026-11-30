@@ -88,8 +88,8 @@ const MAP_HALF := 125.0
 var VILLAGE_SPAWN := Vector3(0, 0.3, 116)
 var RUINS := Vector3(0, 0, -100)
 var CAMP := Vector3(86, 0, 0)
-## Arena do Desafio da Horda: mapa próprio (scenes/maps/arena.tscn), longe ao norte, fora de Valdoria.
-var ARENA := Vector3(0, 0, -1000)
+## Arena do Desafio da Horda: mapa próprio (scenes/maps/arena.tscn), na Faixa de Interiores, fora de Valdoria.
+var ARENA := MapData.origin("arena")
 ## Metade do lado do chão da arena (MapRoot.half da cena da Arena).
 var ARENA_HALF := 70.0
 var PORTAL_POS := Vector3(-28, 0, 54)

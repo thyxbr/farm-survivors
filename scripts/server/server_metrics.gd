@@ -344,7 +344,8 @@ func _enemy_counts() -> Dictionary:
 			asleep += 1
 		by_state[e.state] = int(by_state.get(e.state, 0)) + 1
 		var m := Regions.region_at(e.global_position)
-		if absf(e.global_position.z + 1000.0) < 120.0 and absf(e.global_position.x) < 120.0:
+		var ao := MapData.origin("arena")
+		if absf(e.global_position.z - ao.z) < 120.0 and absf(e.global_position.x - ao.x) < 120.0:
 			m = "arena"
 		by_map[m] = int(by_map.get(m, 0)) + 1
 		if not e.asleep:

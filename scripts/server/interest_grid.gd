@@ -4,7 +4,8 @@ extends RefCounted
 ## inteiro) na célula quadrada de `cell` metros em que ela está, no plano x/z. Pura: só dados, sem nós.
 ##
 ## - A chave da célula é Vector2i(floor(x / cell), floor(z / cell)) num Dictionary: funciona com qualquer
-##   coordenada (os mapas de hoje ficam a 800 m uns dos outros e a Arena em z = -1000) sem tamanho fixo de mundo
+##   coordenada (os mapas de hoje ficam a 800 m uns dos outros; dungeons e Arena na Faixa de Interiores, z = 6144)
+##   sem tamanho fixo de mundo
 ##   e sem migrar mapa nenhum. Célula vazia é apagada.
 ## - Cada id fica em uma célula só (`_cell_of`), então não há referência duplicada.
 ## - A altura (y) é guardada mas não entra na célula nem na distância: os mapas são planos separados.

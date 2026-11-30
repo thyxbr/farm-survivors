@@ -69,7 +69,7 @@ func _setup() -> void:
 	if _world.has_method("_on_player_died") and _player.died.is_connected(_world._on_player_died):
 		_player.died.disconnect(_world._on_player_died)
 	_player.died.connect(_on_player_died)
-	_center = _world.get("ARENA") if _world.get("ARENA") != null else Vector3(0, 0, -1000)
+	_center = _world.get("ARENA") if _world.get("ARENA") != null else MapData.origin("arena")
 	_player.spawn_point = _center + PLAYER_AT   # caiu da borda: volta para a arena, não para a vila
 	_place_player()
 	_hide_exploration_hud()

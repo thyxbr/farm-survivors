@@ -45,7 +45,7 @@ func test_fan_only_when_enraged() -> void:
 
 
 func test_sprout_points_around_her() -> void:
-	var c := Vector3(-800, 0, 762)
+	var c := Vector3(1024, 0, 6106)   # Covil das Raízes (dg_bosque), na Faixa de Interiores
 	var pts := ThornRules.sprout_points(c, Vector3(0, 0, 1))
 	T.eq(pts.size(), ThornRules.SPROUTS, "três brotos")
 	for p in pts:

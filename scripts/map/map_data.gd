@@ -14,8 +14,9 @@ const SCENES := {
 	"dg_final": "res://scenes/maps/dg_final.tscn",
 	"arena": "res://scenes/maps/arena.tscn",
 }
-## Centro dos mapas que não são regiões de viagem (Regions): a Arena da Horda, longe ao norte de Valdoria.
-const EXTRA_ORIGINS := {"arena": Vector3(0, 0, -1000)}
+## Centro dos mapas que não são regiões de viagem (Regions): a Arena da Horda, na vaga 0 da Faixa de Interiores
+## (z = 6144), fora do continente. A origem antiga (0, 0, -1000) está em CharState.OLD_INTERIORS.
+const EXTRA_ORIGINS := {"arena": Vector3(0, 0, 6144)}
 const ENEMIES_JSON := "res://data/balance/enemies.json"
 
 ## Troca a cena de um mapa (map_id -> caminho); só para testes.

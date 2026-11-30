@@ -22,7 +22,7 @@ func test_world_areas() -> void:
 
 
 func test_priorities() -> void:
-	var horde := {"scene": "world", "horde": true, "pos": Vector3(0, 0, -1000)}
+	var horde := {"scene": "world", "horde": true, "pos": MapData.origin("arena")}
 	T.eq(MusicRules.track(horde), "horde", "horda")
 	T.eq(MusicRules.ambience(horde), "", "horda sem ambiente")
 	horde.boss_near = true
