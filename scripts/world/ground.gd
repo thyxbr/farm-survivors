@@ -54,6 +54,10 @@ var trees_v2 := false
 ## côncavos saem. null = chão antigo (fórmula + caixa + morros côncavos). O visual continua o da fórmula.
 var vhm = null
 var _vhm_body: StaticBody3D
+## Visual do chão pelo Terrain3D (I4 Fase C; só cliente com tela e cenário novo, só com o .vhm): no lugar do plano,
+## da malha dos morros e da serra. Só visual: altura e colisão continuam do .vhm.
+const TERRAIN_VISUAL := "res://scripts/world/vale_terrain_visual.gd"
+var terrain_visual := false
 var _mat: ShaderMaterial
 var _noise_tex: NoiseTexture2D
 
@@ -75,13 +79,17 @@ func setup(map_half: float) -> void:
 	_mat.set_shader_parameter("noise_tex", _noise_tex)
 	_mat.set_shader_parameter("toon", ToonLook.enabled())
 	_grass_colors(_mat)
-	var ground := MeshInstance3D.new()
-	ground.name = "Ground"
-	var plane := PlaneMesh.new()
-	plane.size = Vector2(half * 2.6, half * 2.6)
-	ground.mesh = plane
-	ground.material_override = _mat
-	add_child(ground)
+	# (EnvV2.enabled() antes de tudo: sem tela, no editor ou com --visual-antigo a classe Terrain3D nem é lida)
+	terrain_visual = vhm != null and EnvV2.enabled() and ClassDB.class_exists("Terrain3D") \
+			and load(TERRAIN_VISUAL).can_use()
+	if not terrain_visual:
+		var ground := MeshInstance3D.new()
+		ground.name = "Ground"
+		var plane := PlaneMesh.new()
+		plane.size = Vector2(half * 2.6, half * 2.6)
+		ground.mesh = plane
+		ground.material_override = _mat
+		add_child(ground)
 	var body := StaticBody3D.new()
 	if vhm == null:
 		var cs := CollisionShape3D.new()
@@ -334,13 +342,22 @@ func build_terrain() -> void:
 	var visual := DisplayServer.get_name() != "headless"
 	if vhm != null and _vhm_body != null and _vhm_body.get_child_count() == 0:
 		vhm.add_collision(_vhm_body, Vector3(world_offset.x, 0.0, world_offset.y))
+	if terrain_visual and is_inside_tree():
+		# Terrain3D no lugar do plano, dos morros e da serra (os dados estão em coordenadas do mundo)
+		var tv: Node3D = load(TERRAIN_VISUAL).new()
+		add_child(tv)
+		tv.build(-Vector3(world_offset.x, 0.0, world_offset.y))
+	elif terrain_visual:
+		terrain_visual = false   # fora da árvore não dá para montar: volta ao visual antigo
+		push_warning("ground: Terrain3D pedido fora da árvore; usando o visual antigo")
 	for pk in _peaks:
 		var r := pk.z + 1.0
-		if vhm == null or visual:   # com o .vhm a colisão dos morros é dele: aqui só a malha visual antiga
+		if (vhm == null or visual) and not terrain_visual:   # com o .vhm a colisão dos morros é dele
 			_terrain_grid(Rect2(pk.x - r, pk.y - r, r * 2.0, r * 2.0), 1.6, false, vhm == null, visual)
 	if _ring_height > 0.0 and visual:
-		var ext := half + 150.0
-		_terrain_grid(Rect2(-ext, -ext, ext * 2.0, ext * 2.0), 5.0, true, false, true)
+		if not terrain_visual:
+			var ext := half + 150.0
+			_terrain_grid(Rect2(-ext, -ext, ext * 2.0, ext * 2.0), 5.0, true, false, true)
 		_ring_forest()
 
 
@@ -497,7 +514,7 @@ func _ring_forest() -> void:
 			continue   # bosques com clareiras, mais ralo para cima
 		var s := rng.randf_range(1.0, 1.9)
 		var xf := Transform3D(Basis().rotated(Vector3.UP, rng.randf() * TAU).scaled(Vector3(s, s * rng.randf_range(0.9, 1.2), s)),
-				Vector3(p.x, h - MTN_SINK - 0.1, p.y))
+				Vector3(p.x, (height_at(p.x, p.y) if terrain_visual else h - MTN_SINK) - 0.1, p.y))
 		var pick := rng.randf()
 		for k in kinds.size():
 			pick -= float(biome.ring_trees[kinds[k]])
@@ -767,7 +784,8 @@ func _ground_y(p: Vector2) -> float:
 		return 0.0
 	if h > 6.0 or _visual_slope(p.x, p.y) > 0.35:   # capim só no pé do morro (de longe vira névoa)
 		return -1.0
-	return h - MTN_SINK - 0.03
+	# Terrain3D: o chão visível é o do .vhm (sem o rebaixamento da malha antiga)
+	return (height_at(p.x, p.y) if terrain_visual else h - MTN_SINK) - 0.03
 
 
 ## Primeira malha de um GLB (os modelos de planta são um objeto só).
