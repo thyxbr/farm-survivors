@@ -194,6 +194,7 @@ func _ready() -> void:
 	player = PLAYER.new()
 	# personagem novo (ou sem lugar salvo) chega pela estrada do sul, olhando para a vila
 	player.spawn_point = VILLAGE_SPAWN + Vector3(0, 0.2, 0)
+	_safe_vale_spawn()
 	add_child(player)
 	player.died.connect(_on_player_died)
 
@@ -297,6 +298,21 @@ func _light(parent: Node3D, local: Vector3, color: Color, energy: float, rng_ran
 
 
 # ================================================================ vale (scenes/maps/vale.tscn)
+## Posição salva (Game.spawn_position, solo ou vinda do servidor) que ficaria enterrada no relevo novo do Vale
+## (.vhm): sobe para o chão ou, além da borda do vale, vai para o nascimento (scripts/world/vale_spawn.gd). Roda uma
+## vez, antes do jogador entrar; a posição corrigida segue pelo fluxo normal (report ao servidor / save do solo).
+func _safe_vale_spawn() -> void:
+	if ground == null or ground.get("vhm") == null:
+		return
+	var fix: Dictionary = load("res://scripts/world/vale_spawn.gd").resolve(Game.spawn_position, ground.get("vhm"),
+			Regions.origin("vila"), float(ground.get("half")), player.spawn_point)
+	if fix.action != "keep":
+		print("[nascimento] %s: %s → %s (pés %.2f m abaixo do chão do Vale)" % [fix.action,
+				Game.spawn_position, fix.pos, fix.below])
+		# "spawn": sem posição salva, o jogador nasce no spawn_point como um personagem novo (e olhando para a vila)
+		Game.spawn_position = null if fix.action == "spawn" else fix.pos
+
+
 ## O vale vem da cena (MapLoader): chão, objetos, luzes, enfeites, NPCs, pontos, monstros e lugares. As
 ## construções da vila (VillageBuilding) montam aqui as casas e lojas, com os donos e as portas do Natal.
 func _load_vale() -> void:
