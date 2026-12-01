@@ -4960,6 +4960,29 @@ func _test_update() -> void:
 	Updater.latest_version = ""
 	Updater._set_state(Updater.State.DISABLED)
 	check(not Updater._toast.visible, "aviso some quando não há versão nova")
+	# reparo: mesma versão do manifesto, mas faltam arquivos (o updater antigo só trazia o exe)
+	Updater.latest_version = Updater.current_version()
+	Updater.repair_needed = true
+	Updater._set_state(Updater.State.AVAILABLE)
+	check(Updater._toast.visible and Updater._toast_label.text.begins_with("Faltam arquivos"),
+		"aviso de reparo aparece durante a partida")
+	Updater.repair_needed = false
+	Updater.latest_version = ""
+	Updater._set_state(Updater.State.DISABLED)
+	# atualização anterior bloqueada: o painel aparece com a orientação e o botão "Já reinstalei"
+	Updater.recovery_issue = "blocked"
+	Updater.error = Updater.BLOCKED_MSG % "teste"
+	Updater._set_state(Updater.State.FAILED)
+	var rp: Control = preload("res://scripts/ui/update_panel.gd").new()
+	world.add_child(rp)
+	await wait(0.1)
+	check(rp.visible and rp._label.text.begins_with("O auto update está bloqueado") and rp._btn2.visible,
+		"painel mostra a atualização bloqueada com a orientação e o botão Já reinstalei")
+	check(not Updater.can_install(), "com a atualização anterior bloqueada, não instala")
+	rp.queue_free()
+	Updater.recovery_issue = ""
+	Updater.error = ""
+	Updater._set_state(Updater.State.DISABLED)
 	# recusa por versão: servidor antigo (deploy em andamento) x jogo desatualizado
 	var r := "Versão diferente do servidor (sua: %s, servidor: %s). Atualize o jogo."
 	check(Network.explain_rejection(r % ["0.5.3", "0.5.2"], "0.5.3").begins_with("O servidor ainda está na v0.5.2"),

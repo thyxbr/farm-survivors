@@ -6,9 +6,13 @@ extends Node
 ## O link `releases/latest/download/latest.json` sempre aponta para a release mais nova.
 ##
 ## Fluxo: check() lê o manifesto → se a versão for maior, emite `state_changed` com AVAILABLE →
-## install() baixa o zip ao lado do exe, confere o SHA-256, extrai o exe novo como `.new`,
-## renomeia o exe em uso para `.old` (o Windows deixa renomear um exe aberto, só não sobrescrever),
-## coloca o novo no lugar, abre o jogo de novo e fecha este. Na próxima abertura o `.old` é apagado.
+## install() baixa o zip ao lado do exe e update_installer.gd confere e troca os arquivos: o exe e, no
+## manifesto com "files" (formato 2), as bibliotecas que vão ao lado dele, cada uma com tamanho e SHA-256.
+## A troca renomeia o arquivo em uso para `.old` (o Windows deixa renomear um exe ou DLL abertos, só não
+## sobrescrever), desfaz tudo se uma troca falhar, abre o jogo de novo e fecha este. Na próxima abertura
+## os `.old` são apagados; se o jogo morreu no meio da troca, a próxima abertura termina a troca e reabre.
+## Se a versão é a mesma do manifesto mas falta (ou está diferente) um arquivo listado, oferece um reparo
+## (ex.: o updater antigo, até a 0.134.0, só extraía o exe do zip).
 ##
 ## Com o jogo aberto, procura de novo a cada CHECK_INTERVAL segundos; se achar versão nova durante a partida,
 ## mostra um aviso no topo da tela (a instalação fica no menu de pausa, que salva antes de reabrir).
@@ -21,6 +25,8 @@ signal state_changed(state: int)
 signal progress(fraction: float)
 
 enum State { DISABLED, IDLE, CHECKING, UP_TO_DATE, AVAILABLE, DOWNLOADING, INSTALLING, FAILED }
+
+const INSTALLER := preload("res://scripts/autoload/update_installer.gd")
 
 const REPO := "thyxbr/farm-survivors"
 const MANIFEST_URL := "https://github.com/" + REPO + "/releases/latest/download/latest.json"
@@ -38,8 +44,21 @@ var latest_version := ""
 var error := ""
 ## A pasta do jogo não aceita gravação (ex.: Arquivos de Programas): só dá para baixar manualmente.
 var manual_only := false
+## A versão é a mesma do manifesto, mas faltam arquivos (ou estão diferentes): AVAILABLE vira um reparo.
+var repair_needed := false
+## Uma atualização anterior não terminou: "incomplete" (arquivo em uso: dá para tentar de novo) ou
+## "blocked" (precisa reinstalar à mão). Enquanto não for "", nada é procurado nem instalado, e o
+## painel de atualização mostra o problema com o que fazer.
+var recovery_issue := ""
+
+const INCOMPLETE_MSG := "A atualização anterior ainda não terminou (%s). Feche as outras cópias do jogo e clique em \"Tentar de novo\"."
+const BLOCKED_MSG := "O auto update está bloqueado: a atualização anterior não pôde ser concluída com segurança (%s). Para resolver: feche o jogo, baixe a versão mais recente pela página de download, extraia todos os arquivos do zip nesta pasta substituindo os existentes, abra o jogo e clique em \"Já reinstalei\". Seus personagens e configurações não são afetados; nenhum arquivo foi apagado."
 
 var _manifest := {}
+## Nomes a reinstalar no reparo (vazio numa atualização normal: todos os arquivos do manifesto).
+var _repair_files: Array = []
+## Trava da instalação ({"token", "handle"}), segurada do download até a troca; vazia sem instalação.
+var _lock := {}
 var _manifest_url := MANIFEST_URL
 var _http: HTTPRequest
 var _zip_path := ""
@@ -60,7 +79,11 @@ func _ready() -> void:
 	if not is_supported():
 		return
 	state = State.IDLE
-	_cleanup_leftovers()
+	if _recover_on_start():
+		# este processo está fechando (o quit só vale no fim do quadro, e o menu ainda abre e chama
+		# recheck()): desligado, para não procurar nem instalar junto com o jogo que acabou de reabrir
+		state = State.DISABLED
+		return
 	var t := Timer.new()
 	t.wait_time = _interval
 	t.autostart = true
@@ -71,7 +94,7 @@ func _ready() -> void:
 ## Procura de novo, menos quando já há versão nova conhecida ou algo em andamento.
 ## Chamado pelo timer e sempre que o menu principal abre (ex.: depois de cair do servidor que reiniciou).
 func recheck() -> void:
-	if state in [State.IDLE, State.UP_TO_DATE] or (state == State.FAILED and not has_newer()):
+	if state in [State.IDLE, State.UP_TO_DATE] or (state == State.FAILED and not has_update()):
 		check()
 
 
@@ -102,8 +125,15 @@ func has_newer() -> bool:
 	return latest_version != "" and compare_versions(latest_version, current_version()) > 0
 
 
+## Há o que instalar: versão nova ou reparo de arquivos da versão atual.
+func has_update() -> bool:
+	return has_newer() or repair_needed
+
+
 ## Pergunta ao GitHub qual é a versão mais nova. Pode ser chamado de novo (ex.: servidor recusou a versão).
 func check() -> void:
+	if recovery_issue != "":
+		return   # o painel continua mostrando o problema da atualização anterior
 	if state in [State.DISABLED, State.CHECKING, State.DOWNLOADING, State.INSTALLING]:
 		return
 	_set_state(State.CHECKING)
@@ -119,14 +149,23 @@ func _on_manifest(result: int, code: int, _headers: PackedStringArray, body: Pac
 	if result != HTTPRequest.RESULT_SUCCESS or code != 200:
 		_fail("Não foi possível procurar atualizações (HTTP %d, resultado %d)." % [code, result])
 		return
-	var data = JSON.parse_string(body.get_string_from_utf8())
-	if not (data is Dictionary and data.has("version") and data.has("url") and data.has("sha256")):
-		_fail("O manifesto de atualização veio em um formato inesperado.")
+	var m := INSTALLER.parse_manifest(JSON.parse_string(body.get_string_from_utf8()),
+		OS.get_executable_path().get_file())
+	if not m.ok:
+		_fail(m.error)
 		return
-	_manifest = data
-	latest_version = str(data.version)
-	if has_newer():
-		print("[update] versão nova disponível: %s (esta: %s)" % [latest_version, current_version()])
+	_manifest = m
+	latest_version = m.version
+	repair_needed = false
+	_repair_files = []
+	if compare_versions(latest_version, current_version()) == 0:
+		_repair_files = INSTALLER.files_needing_repair(OS.get_executable_path().get_base_dir(), m)
+		repair_needed = not _repair_files.is_empty()
+	if has_update():
+		if repair_needed:
+			print("[update] faltam arquivos da versão %s: %s" % [latest_version, ", ".join(_repair_files)])
+		else:
+			print("[update] versão nova disponível: %s (esta: %s)" % [latest_version, current_version()])
 		_set_state(State.AVAILABLE)
 		if "--update-now" in OS.get_cmdline_user_args():
 			install()
@@ -143,7 +182,31 @@ func install() -> void:
 		manual_only = true
 		_fail("Sem permissão para gravar em %s. Baixe a versão nova manualmente." % dir)
 		return
-	_zip_path = dir.path_join("EcosDeValdoria-update.zip")
+	# só uma instalação por pasta (outra cópia do jogo aberta na mesma pasta é recusada)
+	var lk := INSTALLER.acquire_lock(dir)
+	if not lk.ok:
+		_fail(lk.error)
+		return
+	_lock = lk
+	# uma troca anterior que não terminou é resolvida antes (nunca por cima do diário dela); se não
+	# resolver, o fluxo para aqui: nada é baixado nem preparado
+	if INSTALLER.pending(dir):
+		var r := INSTALLER.recover(dir)
+		if r.restart:
+			# os arquivos mudaram com este processo aberto: reabre em vez de seguir
+			_release_lock()
+			_set_state(State.INSTALLING)
+			if not _relaunch():
+				_fail("A atualização anterior foi concluída, mas o jogo não reabriu sozinho. Feche e abra o jogo de novo.")
+			return
+		if r.action in ["incomplete", "blocked"] or INSTALLER.pending(dir):
+			_set_recovery_issue(r)
+			return
+	if not INSTALLER.holds_lock(dir, str(_lock.get("token", ""))):
+		_lock = {}
+		_fail("A trava da atualização foi perdida. Tente de novo.")
+		return
+	_zip_path = dir.path_join(INSTALLER.ZIP_NAME)
 	DirAccess.remove_absolute(_zip_path)
 	_set_state(State.DOWNLOADING)
 	_new_http()
@@ -156,9 +219,9 @@ func install() -> void:
 
 ## Há uma versão nova conhecida (também depois de um download que falhou, para tentar de novo).
 func can_install() -> bool:
-	if manual_only:
+	if manual_only or recovery_issue != "":
 		return false
-	return state == State.AVAILABLE or (state == State.FAILED and not _manifest.is_empty() and has_newer())
+	return state == State.AVAILABLE or (state == State.FAILED and not _manifest.is_empty() and has_update())
 
 
 func _process(_delta: float) -> void:
@@ -185,81 +248,134 @@ func _on_downloaded(result: int, code: int, _headers: PackedStringArray, _body: 
 		_fail(err_msg)
 
 
-## Confere, extrai e troca o executável. Retorna "" se deu certo (e o jogo já está reabrindo).
+## Confere, extrai e troca os arquivos. Retorna "" se deu certo (e o jogo já está reabrindo).
 func _apply_update() -> String:
-	var expected := str(_manifest.sha256).to_lower()
-	var got := FileAccess.get_sha256(_zip_path).to_lower()
-	if got != expected:
-		DirAccess.remove_absolute(_zip_path)
-		return "O arquivo baixado está corrompido (hash não confere). Tente de novo."
-
-	var exe := OS.get_executable_path()
-	var new_exe := exe + ".new"
-	var old_exe := exe + ".old"
-	var zip := ZIPReader.new()
-	if zip.open(_zip_path) != OK:
-		return "Não foi possível abrir o zip da atualização."
-	var inner := _find_exe(zip.get_files(), str(_manifest.get("exe", exe.get_file())))
-	if inner == "":
-		zip.close()
-		return "O zip da atualização não tem o executável do jogo."
-	var bytes := zip.read_file(inner)
-	zip.close()
+	var dir := OS.get_executable_path().get_base_dir()
+	# a trava é conferida antes de gravar os .new e de novo antes da troca: sem ela, não mexe em nada
+	if not INSTALLER.holds_lock(dir, str(_lock.get("token", ""))):
+		_lock = {}
+		return "A trava da atualização foi perdida. Tente de novo."
+	var st := INSTALLER.stage(dir, _zip_path, _manifest, _repair_files)
 	DirAccess.remove_absolute(_zip_path)
-	if bytes.is_empty():
-		return "O executável dentro do zip está vazio."
-	var f := FileAccess.open(new_exe, FileAccess.WRITE)
-	if f == null:
-		return "Não foi possível gravar a atualização (erro %d)." % FileAccess.get_open_error()
-	f.store_buffer(bytes)
-	f.close()
-	bytes = PackedByteArray()
+	if not st.ok:
+		return st.error
+	if not INSTALLER.holds_lock(dir, str(_lock.get("token", ""))):
+		_lock = {}   # não é mais nossa: não mexe em nada
+		return "A trava da atualização foi perdida. Tente de novo."
+	# o exe do manifesto vai para o lugar do exe em uso (que pode ter outro nome, ex.: Ecos.exe)
+	var err_msg := INSTALLER.swap(dir, latest_version, _manifest.install_exe, st.staged)
+	if err_msg != "":
+		return err_msg
+	print("[update] instalado %s (%d arquivo(s)); reabrindo o jogo" % [latest_version, st.staged.size()])
+	_release_lock()
+	if not _relaunch():
+		return "Atualização instalada, mas o jogo não reabriu sozinho. Abra-o de novo."
+	return ""
 
-	DirAccess.remove_absolute(old_exe)
-	var err := DirAccess.rename_absolute(exe, old_exe)
-	if err != OK:
-		DirAccess.remove_absolute(new_exe)
-		return "Não foi possível trocar o executável (erro %d). Feche outras cópias do jogo e tente de novo." % err
-	err = DirAccess.rename_absolute(new_exe, exe)
-	if err != OK:
-		DirAccess.rename_absolute(old_exe, exe)   # devolve o exe antigo
-		DirAccess.remove_absolute(new_exe)
-		return "Não foi possível instalar o executável novo (erro %d)." % err
 
-	print("[update] instalado %s; reabrindo o jogo" % latest_version)
+## Abre o exe de novo com os mesmos argumentos e fecha este.
+func _relaunch() -> bool:
 	# get_cmdline_args() não inclui o que vem depois de "--": repassa os dois
 	var args := OS.get_cmdline_args()
 	var user_args := OS.get_cmdline_user_args()
 	if not user_args.is_empty():
 		args.append("--")
 		args.append_array(user_args)
-	var pid := OS.create_process(exe, args)
+	var pid := OS.create_process(OS.get_executable_path(), args)
 	if pid <= 0:
-		return "Atualização instalada, mas o jogo não reabriu sozinho. Abra-o de novo."
+		return false
 	get_tree().quit()
-	return ""
-
-
-## Acha o exe no zip (na raiz ou numa subpasta).
-func _find_exe(files: PackedStringArray, exe_name: String) -> String:
-	for p in files:
-		if p.get_file().to_lower() == exe_name.to_lower():
-			return p
-	for p in files:
-		if p.to_lower().ends_with(".exe") and not p.to_lower().ends_with(".console.exe"):
-			return p
-	return ""
+	return true
 
 
 func open_releases_page() -> void:
 	OS.shell_open(RELEASES_PAGE)
 
 
-func _cleanup_leftovers() -> void:
+## Termina (ou desfaz) uma atualização que morreu no meio e apaga as sobras. Retorna true se o jogo
+## está reabrindo (os arquivos mudaram com este processo já aberto).
+func _recover_on_start() -> bool:
 	var exe := OS.get_executable_path()
-	for p in [exe + ".old", exe + ".new", exe.get_base_dir().path_join("EcosDeValdoria-update.zip")]:
-		if FileAccess.file_exists(p):
-			DirAccess.remove_absolute(p)
+	var dir := exe.get_base_dir()
+	# com outra cópia instalando nesta pasta, não mexe em nada (nem nos .new dela)
+	var lk := INSTALLER.acquire_lock(dir)
+	if not lk.ok:
+		print("[update] recuperação e limpeza adiadas: %s" % lk.error)
+		return false
+	var r := INSTALLER.recover(dir)
+	if r.error != "":
+		printerr("[update] " + r.error)
+	if r.action != "none":
+		print("[update] recuperação na abertura: %s" % r.action)
+	if r.restart:
+		INSTALLER.release_lock(dir, lk)
+		return _relaunch()
+	if r.action in ["incomplete", "blocked"]:
+		# nada é apagado; o painel mostra o problema e o que fazer (sem reabrir: evita loop)
+		INSTALLER.release_lock(dir, lk)
+		_set_recovery_issue(r)
+		return false
+	INSTALLER.cleanup_leftovers(dir, exe.get_file())
+	INSTALLER.release_lock(dir, lk)
+	return false
+
+
+func _set_recovery_issue(r: Dictionary) -> void:
+	recovery_issue = str(r.action)
+	_fail((BLOCKED_MSG if recovery_issue == "blocked" else INCOMPLETE_MSG) % str(r.error))
+
+
+## "Tentar de novo" com a atualização anterior incompleta (ex.: depois de fechar a outra cópia do jogo).
+func retry_recovery() -> void:
+	if recovery_issue == "":
+		return
+	var exe := OS.get_executable_path()
+	var dir := exe.get_base_dir()
+	var lk := INSTALLER.acquire_lock(dir)
+	if not lk.ok:
+		error = lk.error
+		_set_state(State.FAILED)
+		return
+	var r := INSTALLER.recover(dir)
+	if r.restart:
+		INSTALLER.release_lock(dir, lk)
+		recovery_issue = ""
+		_set_state(State.INSTALLING)
+		if not _relaunch():
+			_fail("A atualização anterior foi concluída, mas o jogo não reabriu sozinho. Feche e abra o jogo de novo.")
+		return
+	if r.action in ["incomplete", "blocked"]:
+		INSTALLER.release_lock(dir, lk)
+		_set_recovery_issue(r)
+		return
+	INSTALLER.cleanup_leftovers(dir, exe.get_file())
+	INSTALLER.release_lock(dir, lk)
+	recovery_issue = ""
+	_set_state(State.IDLE)
+	check()
+
+
+## "Já reinstalei": o jogador reinstalou à mão. O diário vai para quarentena (renomeado, preservado,
+## assim como os .new/.old) e o auto update volta a funcionar.
+func acknowledge_manual_reinstall() -> void:
+	if recovery_issue != "blocked":
+		return
+	var dir := OS.get_executable_path().get_base_dir()
+	var lk := INSTALLER.acquire_lock(dir)
+	if not lk.ok:
+		error = lk.error
+		_set_state(State.FAILED)
+		return
+	var q := INSTALLER.quarantine_journal(dir)
+	INSTALLER.release_lock(dir, lk)
+	if q == "" and INSTALLER.pending(dir):
+		error = "Não foi possível liberar o auto update (o diário está em uso?). Feche o jogo e tente de novo."
+		_set_state(State.FAILED)
+		return
+	print("[update] diário da atualização anterior em quarentena: %s" % q)
+	recovery_issue = ""
+	_set_state(State.IDLE)
+	check()
 
 
 func _dir_writable(dir: String) -> bool:
@@ -284,7 +400,14 @@ func _new_http() -> void:
 func _fail(msg: String) -> void:
 	error = msg
 	printerr("[update] " + msg)
+	_release_lock()
 	_set_state(State.FAILED)
+
+
+func _release_lock() -> void:
+	if not _lock.is_empty():
+		INSTALLER.release_lock(OS.get_executable_path().get_base_dir(), _lock)
+		_lock = {}
 
 
 func _set_state(s: State) -> void:
@@ -300,6 +423,10 @@ func _on_state_for_toast(s: int) -> void:
 		return
 	var scene := get_tree().current_scene
 	if scene == null or scene.scene_file_path == ProjectSettings.get_setting("application/run/main_scene", ""):
+		return
+	if repair_needed:
+		_show_toast("Faltam arquivos do jogo (v%s).
+Aperte Esc e escolha \"Atualizar agora\" para baixá-los — o jogo salva e reabre sozinho." % latest_version)
 		return
 	_show_toast("Nova versão disponível: v%s (você tem v%s).
 Aperte Esc e escolha \"Atualizar agora\" — o jogo salva e reabre sozinho." 		% [latest_version, current_version()])
