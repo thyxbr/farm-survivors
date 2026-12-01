@@ -1,0 +1,42 @@
+{
+  "at_t": 7.242375,
+  "avg": {
+    "enemies_replicated": 0.0,
+    "fps": 0.0,
+    "physics_ms": 0.0,
+    "players_replicated": 0.0,
+    "process_ms": 0.0,
+    "recv_kb_s": 0.0,
+    "recv_packets_s": 0.0,
+    "rtt_ms": 0.0,
+    "sent_kb_s": 0.0,
+    "sent_packets_s": 0.0,
+    "snapshots_s": 0.0
+  },
+  "err": "desconectado",
+  "hits_sent": 0,
+  "index": 2,
+  "last_error": "Conexão com o servidor perdida. Seu progresso fica salvo no servidor.",
+  "name": "Bench2",
+  "ok": false,
+  "samples": [
+    {
+      "enemies_replicated": 0,
+      "fps": 137.0,
+      "map": "vila",
+      "physics_ms": 2.591,
+      "players_replicated": 0,
+      "process_ms": 3.302,
+      "recv_kb_s": 0.0,
+      "recv_packets_s": 0.0,
+      "rtt_ms": 1065.0,
+      "sent_kb_s": 1.73914938596162,
+      "sent_packets_s": 21.1606581044522,
+      "snapshots_s": 0.0,
+      "t": 5.00929599999999,
+      "warmup": true
+    }
+  ],
+  "scenario": "spread",
+  "world_null": true
+}

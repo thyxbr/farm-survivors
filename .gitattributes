@@ -13,3 +13,8 @@
 *.otf binary
 *.so binary
 *.dll binary
+
+# Terreno do continente (I2.2): dados do Terrain3D em Git LFS; o mapa de altura do servidor (.vhm) fica no
+# git normal (binário), para o servidor não depender de LFS no build. Só estes caminhos exatos.
+scenes/continente/terrain/terrain_data_512/*.res filter=lfs diff=lfs merge=lfs -text
+scenes/continente/terrain/*.vhm binary

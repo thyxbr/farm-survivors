@@ -255,11 +255,17 @@ func _burst_color() -> Color:
 # ================================================================ visual (fora do headless)
 func _build_visual() -> void:
 	if kind.begins_with("tree_"):
-		_visual = (load(MapProp.model_path(kind)) as PackedScene).instantiate()
+		var tinted := tint != Color(0.55, 0.3, 0.2)
+		if EnvV2.trees_enabled() and EnvV2.swaps_tree(kind):
+			# cenário novo: a árvore natural, já com a tinta nas cores (o _tint antigo apagaria a copa)
+			_visual = EnvV2.make_tree(kind, position, Color(tint, 1.0) if tinted else Color(0, 0, 0, 0))
+			tinted = false
+		else:
+			_visual = (load(MapProp.model_path(kind)) as PackedScene).instantiate()
 		_visual.rotation.y = yaw
 		_visual.scale = Vector3.ONE * size
 		add_child(_visual)
-		if tint != Color(0.55, 0.3, 0.2):
+		if tinted:
 			_tint(_visual, tint)
 		return
 	_visual = Node3D.new()

@@ -19,10 +19,16 @@ var hp := 0.0
 var mp := 0.0
 ## null = ponto de nascimento padrão do mundo.
 var world_pos: Variant = null
-## Versão da planta do vale que o world_pos já conhece (flags.map_v) e a área da vila antiga (x0, z0, largura,
-## profundidade), de antes de ela ir para o sul: ver from_dict.
-const MAP_V := 1
+## Versão da planta do mundo que o world_pos já conhece (flags.map_v); ver from_dict e migrate_pos.
+##   1: a vila foi para o sul do vale. OLD_VILLAGE = área da vila antiga (x0, z0, largura, profundidade).
+##   2: as dungeons e a Arena foram para a Faixa de Interiores (z = 6144). OLD_INTERIORS = centro antigo de cada
+##      uma; a caixa é a do Regions.region_at (meio-lado + 30 m).
+const MAP_V := 2
 const OLD_VILLAGE := Rect2(-36, -18, 75, 45)
+const OLD_INTERIORS := {
+	"dg_bosque": Vector3(-800, 0, 800), "dg_mina": Vector3(-800, 0, 0),
+	"dg_pico": Vector3(-800, 0, -800), "dg_final": Vector3(800, 0, -800), "arena": Vector3(0, 0, -1000)}
+const OLD_INTERIOR_BOX := 100.0   # meio-lado 70 das dungeons e da Arena + a folga de 30 m do region_at
 var world_yaw := 0.0
 var kills := 0
 ## Fúria 0..FURY_MAX: do combate (cliente), vai ao serviço junto com vida e mana.
@@ -162,11 +168,8 @@ static func from_dict(d, bt: BalanceTables = null) -> CharState:
 	elif p is Vector3 and p.is_finite():
 		s.world_pos = p
 	s.world_yaw = _float(d.get("world_yaw"), 0.0)
-	# a vila foi para o sul do vale (flags.map_v 1): quem salvou dentro da vila antiga (o miolo do vale, onde hoje
-	# ficam os Campos do Norte) volta uma vez para a entrada da vila nova
 	var map_v := _int(s.flags.get("map_v", 0), 0)   # vem do JSON como float
-	if map_v < MAP_V and s.world_pos is Vector3 and OLD_VILLAGE.has_point(Vector2(s.world_pos.x, s.world_pos.z)):
-		s.world_pos = null
+	s.world_pos = migrate_pos(s.world_pos, map_v)
 	s.flags["map_v"] = maxi(map_v, MAP_V)
 	s.ecos = maxi(0, _int(d.get("ecos"), 0))
 	var ps = d.get("passives")
@@ -198,6 +201,29 @@ static func from_dict(d, bt: BalanceTables = null) -> CharState:
 				s.recipes.append(r)
 	s.bestiary = BestiaryRules.parse(d.get("bestiary"), bt)
 	return s
+
+
+## Leva uma posição salva na planta `map_v` para a planta atual (MAP_V). Idempotente: com map_v >= MAP_V não
+## muda nada, e o from_dict grava MAP_V no personagem depois. null = ponto de nascimento padrão do mundo.
+##   v0 -> 1: dentro da vila antiga (o miolo do vale, onde hoje ficam os Campos do Norte) volta uma vez para o
+##            nascimento padrão, na entrada da vila nova.
+##   v1 -> 2: dentro de uma dungeon antiga vai para o mesmo ponto (relativo ao centro) na vaga dela na Faixa de
+##            Interiores; dentro da Arena antiga volta para o nascimento padrão (a partida da Horda não continua
+##            depois de sair do jogo, e o fim normal dela também leva de volta à vila).
+static func migrate_pos(pos: Variant, map_v: int) -> Variant:
+	if not (pos is Vector3):
+		return pos
+	var p: Vector3 = pos
+	if map_v < 1 and OLD_VILLAGE.has_point(Vector2(p.x, p.z)):
+		return null
+	if map_v < 2:
+		for id in OLD_INTERIORS:
+			var o: Vector3 = OLD_INTERIORS[id]
+			if absf(p.x - o.x) <= OLD_INTERIOR_BOX and absf(p.z - o.z) <= OLD_INTERIOR_BOX:
+				if id == "arena":
+					return null
+				return Regions.origin(id) + (p - o)
+	return p
 
 
 ## Profissões vindas de save ou da rede: só ids da tabela (com `bt`), nível de 1 ao máximo, XP >= 0 e as

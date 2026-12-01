@@ -23,6 +23,9 @@ static var TYPES: Dictionary = {}
 @export var kind := "slime"
 ## Desafio da Horda: persegue sempre o jogador, não volta para casa e não dá XP/loot do RPG.
 var horde := false
+## Abate sem prêmio no solo (arena de combate, tools/combat_arena.gd): sem XP, loot, missão nem bestiário. A IA é
+## a de sempre (diferente de `horde`).
+var no_rewards := false
 var hp_mult := 1.0
 var dmg_mult := 1.0
 var speed_mult := 1.0
@@ -309,7 +312,9 @@ func _ready() -> void:
 	model.scale = Vector3.ONE * data.scale * size_mult
 	add_child(model)
 	if not model.find_children("*", "Skeleton3D", true, false).is_empty():
-		PivotSkin.ensure(model)    # malha com pele (monstro gerado por IA): os ossos seguem os pivôs animados
+		var skin := PivotSkin.ensure(model)    # malha com pele (monstro gerado por IA): os ossos seguem os pivôs animados
+		if _headless_server():
+			skin.set_process(false)   # servidor dedicado: o osso só desenha a malha, e a lógica não lê osso nenhum
 	if elite:
 		_make_elite_glow()
 	for n in ["LegL", "LegR", "ArmL", "ArmR", "Body", "Head", "Tail", "Jaw", "Drill"]:   # Tail e Jaw: raptor e lobo; Drill: toupeira
@@ -415,6 +420,7 @@ func _ready() -> void:
 		summoned = true   # o Forjador não chama lacaios ao enfurecer: a fase 2 dele é o superaquecimento
 	if data.get("ai", "") == "blizzard":
 		summoned = true   # a Sentinela não chama lacaios na fúria: a fase 2 dela é a nevasca
+	_pose_off = _headless_server() and not (weapon in POSE_FEEDS_LOGIC)
 	if Network.is_server():
 		Network.server_register_enemy(self)
 
@@ -971,12 +977,121 @@ func _player_within(r: float) -> bool:
 	return false
 
 
+## Busca de alvo dos monstros fora da horda (_nearest_player). Uma vez por passo de física, os jogadores vivos e
+## fora da vila são separados por mundo (World3D.get_instance_id()) e postos numa grade de NP_CELL m pela posição
+## do começo do passo. Cada monstro olha a célula dele e os anéis em volta até o mais próximo ficar garantido;
+## sem garantia em NP_RINGS anéis, percorre a lista inteira do mundo. A distância é sempre a de agora.
+const NP_CELL := 64.0
+## Quanto um jogador pode ter andado entre a montagem da grade e a busca, no mesmo passo (folga da poda).
+const NP_MARGIN := 8.0
+const NP_RINGS := 3
+## Com até tantos candidatos no mundo, a lista direto sai mais barata que a grade.
+const NP_LINEAR := 12
+static var _np_step := -1
+static var _np_list := {}   # id do mundo -> Array de Player
+static var _np_grid := {}   # id do mundo -> {Vector2i: Array de Player}
+var _np_best: Player = null
+var _np_best_d := INF
+
+
+## Monta as listas e as grades deste passo (só no primeiro pedido do passo).
+static func _np_build(tree: SceneTree) -> void:
+	var step := Engine.get_physics_frames()
+	if step == _np_step:
+		return
+	_np_step = step
+	_np_list = {}
+	_np_grid = {}
+	for p in tree.get_nodes_in_group("players"):
+		if p.dead or not p.is_inside_tree():
+			continue
+		var pos: Vector3 = p.global_position
+		if VillageWard.inside(pos):
+			continue
+		var k: int = p.get_world_3d().get_instance_id()
+		var list: Array = _np_list.get(k, [])
+		if list.is_empty():
+			_np_list[k] = list
+			_np_grid[k] = {}
+		list.append(p)
+		var cells: Dictionary = _np_grid[k]
+		var c := Vector2i(floori(pos.x / NP_CELL), floori(pos.z / NP_CELL))
+		var bucket: Array = cells.get(c, [])
+		if bucket.is_empty():
+			cells[c] = bucket
+		bucket.append(p)
+
+
 ## Jogador vivo mais próximo (no multiplayer, o servidor tem réplicas de todos).
 ## A horda só persegue quem está no desafio (get_parent() é o modo sobrevivência).
+## Fora da horda usa as grades do passo (_np_build), com o mesmo resultado da busca completa: vivo agora, no
+## mesmo mundo, fora da vila, na sala do chefe, o mais perto agora. Se o escolhido mudou de mundo ou entrou na
+## vila no meio do passo, refaz a busca completa (_nearest_player_full). Quem passou a valer no meio do passo
+## (reviveu, saiu da vila, chegou ao mundo ou saltou para perto) entra no passo seguinte (1/60 s depois).
 func _nearest_player() -> Player:
 	var tb := _taunter()
 	if tb != null:
 		return tb   # provocado (Círculo da Provocação Sombria): só existe quem provocou
+	if horde:
+		return _nearest_player_full()
+	_np_build(get_tree())
+	var w := get_world_3d()
+	var k := w.get_instance_id()
+	var list: Array = _np_list.get(k, [])
+	_np_best = null
+	_np_best_d = INF
+	if list.size() <= NP_LINEAR:
+		_np_scan(list)
+	else:
+		_np_rings(_np_grid[k], list)
+	var best := _np_best
+	_np_best = null
+	if best != null and (not best.is_inside_tree() or best.get_world_3d() != w
+			or VillageWard.inside(best.global_position)):
+		return _nearest_player_full()   # mudou de mapa ou entrou na vila neste passo
+	return best
+
+
+## O mais próximo de `arr` (vivo agora e, para chefe de dungeon, dentro da sala), guardado em _np_best.
+func _np_scan(arr: Array) -> void:
+	var arena_on := arena.has_area()
+	var me := global_position
+	for p in arr:
+		if not is_instance_valid(p) or p.dead:
+			continue
+		var pos: Vector3 = p.global_position
+		if arena_on and not arena.has_point(Vector2(pos.x, pos.z)):
+			continue   # chefe de dungeon: quem está fora da sala dele não existe
+		var d := me.distance_squared_to(pos)
+		if d < _np_best_d:
+			_np_best_d = d
+			_np_best = p
+
+
+## Anéis da grade em volta da célula do monstro. Quem não foi visto até o anel r está a pelo menos
+## r * NP_CELL - NP_MARGIN m: com o melhor achado mais perto que isso, ninguém fora ganha dele.
+func _np_rings(cells: Dictionary, list: Array) -> void:
+	var me := global_position
+	var cx := floori(me.x / NP_CELL)
+	var cz := floori(me.z / NP_CELL)
+	for r in NP_RINGS + 1:
+		for dx in range(-r, r + 1):
+			var step := 1 if absi(dx) == r else 2 * r   # no meio do anel, só as duas pontas
+			for dz in range(-r, r + 1, step):
+				var bucket = cells.get(Vector2i(cx + dx, cz + dz))
+				if bucket != null:
+					_np_scan(bucket)
+		if _np_best != null:
+			var reach := r * NP_CELL - NP_MARGIN
+			if reach > 0.0 and reach * reach >= _np_best_d:
+				return
+	_np_best = null   # ninguém garantido perto: a lista inteira do mundo
+	_np_best_d = INF
+	_np_scan(list)
+
+
+## A busca completa, sem os candidatos do passo: a horda (os alvos do desafio) e o caso raro de _nearest_player.
+func _nearest_player_full() -> Player:
 	var best: Player = null
 	var best_d := INF
 	var pool: Array = get_parent().targets() if horde and get_parent().has_method("targets") 		else get_tree().get_nodes_in_group("players")
@@ -2385,7 +2500,7 @@ func _die() -> void:
 	if Network.is_server():
 		# XP, missões e loot de cada jogador que acertou: o servidor concede (CharacterService + pickups)
 		Network.server_enemy_killed(self)
-	elif not horde:
+	elif not horde and not no_rewards:
 		# solo: XP, missão e o chefe derrotado (king_dead) ficam com as regras (Econ.kill)
 		# o loot sai antes do abate: o bestiário registra o espólio que caiu
 		var drops := drop_loot(get_parent(), kind, global_position, true, level, elite, is_boss)
@@ -2656,9 +2771,22 @@ var _anim_every := 1
 var _anim_n := 0
 var _anim_acc := 0.0
 var _anim_lod_t := 0.0
+## Servidor dedicado (headless): a pose não é calculada, porque ninguém vê a tela daqui. O cliente anima a
+## réplica pelo snapshot (estado, attack_timer, tipo do golpe e direção), e golpe, dano, cooldown e morte saem do
+## FSM pelo attack_timer e _hit_time, nunca da animação. A exceção são as armas de POSE_FEEDS_LOGIC: a flecha e o
+## raio saem da pose do arco e do cajado neste quadro (_muzzle), então esses humanoides seguem animando como antes.
+const POSE_FEEDS_LOGIC := ["bow", "staff"]
+var _pose_off := false
+
+
+## Servidor dedicado sem tela (o modo do servidor de produção). O smoke e o cliente headless não entram aqui.
+func _headless_server() -> bool:
+	return Network.is_server() and DisplayServer.get_name() == "headless"
 
 
 func _animate_lod(delta: float, hspeed: float) -> void:
+	if _pose_off:
+		return
 	_anim_lod_t -= delta
 	if _anim_lod_t <= 0.0:
 		_anim_lod_t = ANIM_LOD_CHECK

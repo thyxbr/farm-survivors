@@ -1490,6 +1490,73 @@ func test_old_village_position_moves_once() -> void:
 	T.eq(s.world_pos, Vector3(3.0, 0.5, 6.0), "na planta nova os Campos do Norte ficam onde estavam")
 	s = CharState.from_dict({"world_pos": [86.0, 0.5, 0.0], "flags": {}})
 	T.eq(s.world_pos, Vector3(86.0, 0.5, 0.0), "save antigo fora da vila antiga fica onde estava")
+	# a v2 não pode repetir a v1: quem já está na planta 1 e parado nos Campos do Norte fica onde estava
+	s = CharState.from_dict({"world_pos": [3.0, 0.5, 6.0], "flags": {"map_v": 1}})
+	T.eq(s.world_pos, Vector3(3.0, 0.5, 6.0), "planta 1 nos Campos do Norte não volta para a entrada")
+
+
+## I3 (MAP_V 2): as dungeons e a Arena foram para a Faixa de Interiores (z = 6144). Quem salvou dentro de uma
+## dungeon antiga vai para o mesmo ponto na vaga nova; dentro da Arena antiga, para o nascimento padrão.
+func _pos_v(p: Vector3, v) -> Variant:
+	var fl := {} if v == null else {"map_v": v}
+	return CharState.from_dict({"world_pos": [p.x, p.y, p.z], "flags": fl}).world_pos
+
+
+func test_interiors_position_migration() -> void:
+	T.eq(CharState.MAP_V, 2, "planta atual = 2 (Faixa de Interiores)")
+	var off := Vector3(12.5, 0.4, -33.0)
+	for id in ["dg_bosque", "dg_mina", "dg_pico", "dg_final"]:
+		var o: Vector3 = CharState.OLD_INTERIORS[id]
+		var n := Regions.origin(id)
+		T.ok(n.z == 6144.0 and o.distance_to(n) > 1000.0, "%s mudou para a Faixa de Interiores (%s)" % [id, n])
+		T.eq(_pos_v(o + off, 1), n + off, "%s: planta 1 vai para o mesmo ponto na vaga nova" % id)
+		T.eq(_pos_v(o + off, null), n + off, "%s: save sem versão também" % id)
+		T.eq(Regions.region_at(n + off), id, "%s: o ponto novo é a dungeon" % id)
+		var edge := o + Vector3(CharState.OLD_INTERIOR_BOX, 0.3, -CharState.OLD_INTERIOR_BOX)
+		T.eq(_pos_v(edge, 1), n + (edge - o), "%s: canto da caixa antiga ainda migra" % id)
+		var out := o + Vector3(CharState.OLD_INTERIOR_BOX + 0.5, 0.3, 0)
+		T.eq(_pos_v(out, 1), out, "%s: fora da caixa antiga fica onde estava" % id)
+	var ao: Vector3 = CharState.OLD_INTERIORS["arena"]
+	T.eq(MapData.origin("arena"), Vector3(0, 0, 6144), "Arena na vaga 0")
+	T.eq(_pos_v(ao + Vector3(0, 0.5, 0), 1), null, "Arena antiga volta para o nascimento padrão")
+	T.eq(_pos_v(ao + Vector3(-60, 0.5, 40), null), null, "Arena antiga (save sem versão) também")
+	T.eq(_pos_v(ao + Vector3(0, 0.5, 101), 1), ao + Vector3(0, 0.5, 101), "perto da Arena antiga, mas fora, fica")
+
+
+func test_interiors_migration_keeps_continent_and_is_idempotent() -> void:
+	# regiões do continente (não mudam nesta etapa), com e sem versão
+	for p in [Vector3(86, 0.5, 0), Vector3(0, 0.5, 116), Vector3(10, 0.5, 790), Vector3(805, 0.5, 20),
+			Vector3(790, 0.5, 830), Vector3(-200, 0.5, 300)]:
+		T.eq(_pos_v(p, 1), p, "continente fica onde estava %s" % p)
+		T.eq(_pos_v(p, null), p, "continente (save sem versão) fica %s" % p)
+	# já migrado: a planta 2 não mexe nem em quem estiver por acaso nas coordenadas antigas
+	var old := Vector3(-790, 0.5, 810)
+	T.eq(_pos_v(old, 2), old, "planta 2 não migra de novo")
+	var s := CharState.from_dict({"world_pos": [old.x, old.y, old.z], "flags": {"map_v": 1}})
+	var once: Vector3 = s.world_pos
+	var again := CharState.from_dict(JSON.parse_string(JSON.stringify(s.to_dict())))
+	T.eq(again.world_pos, once, "ler de novo o save migrado não muda a posição")
+	T.eq(int(again.flags.map_v), CharState.MAP_V, "e a versão fica 2")
+	T.eq(CharState.migrate_pos(null, 0), null, "sem posição: nascimento padrão")
+	T.eq(CharState.from_dict({}).flags.map_v, CharState.MAP_V, "personagem novo já nasce na planta 2")
+
+
+func test_interiors_old_boxes_do_not_overlap() -> void:
+	var b := CharState.OLD_INTERIOR_BOX
+	var ids: Array = CharState.OLD_INTERIORS.keys()
+	for i in ids.size():
+		var a: Vector3 = CharState.OLD_INTERIORS[ids[i]]
+		var ra := Rect2(a.x - b, a.z - b, b * 2.0, b * 2.0)
+		for j in range(i + 1, ids.size()):
+			var c: Vector3 = CharState.OLD_INTERIORS[ids[j]]
+			T.ok(not ra.intersects(Rect2(c.x - b, c.z - b, b * 2.0, b * 2.0)), "caixas antigas %s e %s" % [ids[i], ids[j]])
+		T.ok(not ra.intersects(CharState.OLD_VILLAGE), "%s longe da vila antiga" % ids[i])
+		for r in Regions.ALL:   # caixa do region_at (meio-lado + 30), na planta nova
+			var o: Vector3 = Regions.origin(r)
+			var h: float = Regions.DATA[r].half + 30.0
+			T.ok(not ra.intersects(Rect2(o.x - h, o.z - h, h * 2.0, h * 2.0)),
+				"caixa antiga de %s não encosta em %s de hoje" % [ids[i], r])
+		T.eq(Regions.region_at(a), "vila", "célula de %s ficou livre (region_at = vila)" % ids[i])
 
 
 # ---------------------------------------------------------------- itens caçados (chase_drops)

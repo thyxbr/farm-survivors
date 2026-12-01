@@ -88,8 +88,8 @@ const MAP_HALF := 125.0
 var VILLAGE_SPAWN := Vector3(0, 0.3, 116)
 var RUINS := Vector3(0, 0, -100)
 var CAMP := Vector3(86, 0, 0)
-## Arena do Desafio da Horda: mapa próprio (scenes/maps/arena.tscn), longe ao norte, fora de Valdoria.
-var ARENA := Vector3(0, 0, -1000)
+## Arena do Desafio da Horda: mapa próprio (scenes/maps/arena.tscn), na Faixa de Interiores, fora de Valdoria.
+var ARENA := MapData.origin("arena")
 ## Metade do lado do chão da arena (MapRoot.half da cena da Arena).
 var ARENA_HALF := 70.0
 var PORTAL_POS := Vector3(-28, 0, 54)
@@ -194,6 +194,7 @@ func _ready() -> void:
 	player = PLAYER.new()
 	# personagem novo (ou sem lugar salvo) chega pela estrada do sul, olhando para a vila
 	player.spawn_point = VILLAGE_SPAWN + Vector3(0, 0.2, 0)
+	_safe_vale_spawn()
 	add_child(player)
 	player.died.connect(_on_player_died)
 
@@ -244,8 +245,9 @@ func _exit_tree() -> void:
 
 # ================================================================ ambiente
 func _build_environment() -> void:
-	WorldLighting.build(self)
+	WorldLighting.build(self, EnvV2.enabled())   # cenário novo: luz suave por cima
 	if DisplayServer.get_name() != "headless":
+		EnvV2.attach(self)              # grama do cenário novo se dobra com o jogador (só visual)
 		add_child(WeatherFX.new())   # clima (só visual)
 		add_child(DayNightFX.new())  # dia e noite por cima do clima (só visual)
 
@@ -296,10 +298,31 @@ func _light(parent: Node3D, local: Vector3, color: Color, energy: float, rng_ran
 
 
 # ================================================================ vale (scenes/maps/vale.tscn)
+## Posição salva (Game.spawn_position, solo ou vinda do servidor) que ficaria enterrada no relevo novo do Vale
+## (.vhm): sobe para o chão ou, além da borda do vale, vai para o nascimento (scripts/world/vale_spawn.gd). Roda uma
+## vez, antes do jogador entrar; a posição corrigida segue pelo fluxo normal (report ao servidor / save do solo).
+func _safe_vale_spawn() -> void:
+	if ground == null or ground.get("vhm") == null:
+		return
+	var fix: Dictionary = load("res://scripts/world/vale_spawn.gd").resolve(Game.spawn_position, ground.get("vhm"),
+			Regions.origin("vila"), float(ground.get("half")), player.spawn_point)
+	if fix.action != "keep":
+		print("[nascimento] %s: %s → %s (pés %.2f m abaixo do chão do Vale)" % [fix.action,
+				Game.spawn_position, fix.pos, fix.below])
+		# "spawn": sem posição salva, o jogador nasce no spawn_point como um personagem novo (e olhando para a vila)
+		Game.spawn_position = null if fix.action == "spawn" else fix.pos
+
+
 ## O vale vem da cena (MapLoader): chão, objetos, luzes, enfeites, NPCs, pontos, monstros e lugares. As
 ## construções da vila (VillageBuilding) montam aqui as casas e lojas, com os donos e as portas do Natal.
 func _load_vale() -> void:
 	maps["vila"] = MapLoader.build(self, "vila")
+	# chão do .vhm (I4): onde os monstros são simulados, quem ficar embaixo do terreno volta para cima
+	if has_server_enemies() and ground != null and ground.get("vhm") != null:
+		var guard: Node = load("res://scripts/world/vale_fall_guard.gd").new()
+		guard.name = "ValeFallGuard"
+		guard.ground = ground
+		add_child(guard)
 	VILLAGE_SPAWN = landmarks.get("village_spawn", VILLAGE_SPAWN)
 	RUINS = landmarks.get("ruins", RUINS)
 	CAMP = landmarks.get("camp", CAMP)
@@ -830,7 +853,7 @@ func close_ui() -> void:
 ## `-- --introdemo` força a abertura num personagem novo descartável (para capturas).
 func _play_intro() -> void:
 	var args := OS.get_cmdline_user_args()
-	if DisplayServer.get_name() == "headless" or "--smoketest" in args or "--nointro" in args \
+	if DisplayServer.get_name() == "headless" or "--smoketest" in args or "--nointro" in args or "--combatarena" in args \
 			or Array(args).any(func(a: String) -> bool: return a.begins_with("--nettest")):
 		return
 	await get_tree().create_timer(0.3).timeout

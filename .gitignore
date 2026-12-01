@@ -18,3 +18,6 @@ Thumbs.db
 
 # Capturas de conferência (locais)
 /shots/
+
+# Terreno do continente: sobra da geração antiga com regiões de 256 m (os dados válidos são terrain_data_512/)
+/scenes/continente/terrain/terrain_data/

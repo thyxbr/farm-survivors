@@ -249,3 +249,164 @@ func test_essence_sources() -> void:
 			for entry in enemies[kind].get("loot", []):
 				found = found or (entry[0] == item and float(entry[1]) > 0.0)
 		T.ok(found, "algum monstro solta %s (%s)" % [item, wanted[item]])
+
+
+# ---------------------------------------------------------------- _balance só com os itens-base (Passo 4B, Fase 1B-a)
+## O que o cliente fica tendo depois de receber `wire` pelo RPC (var_to_bytes/bytes_to_var) e aplicar (from_dict).
+func _client_bytes(wire: Dictionary) -> PackedByteArray:
+	var got = bytes_to_var(var_to_bytes(wire))
+	return var_to_bytes(BalanceTables.from_dict(BalanceTables.decode(got)).to_dict())
+
+
+## Tabelas de servidor montadas como o load_dir (da base, com o _expand), depois de `mutate` mexer na base.
+func _server_from_base(mutate: Callable) -> BalanceTables:
+	var d := BalanceTables.base_tables(BalanceTables.load_dir(DIR))
+	mutate.call(d)
+	return BalanceTables.from_dict(d)
+
+
+func _check_base_wire(bt: BalanceTables, label: String) -> void:
+	var reduced: Dictionary = BalanceTables.encode(BalanceTables.base_tables(bt))
+	var full: Dictionary = BalanceTables.encode(bt.to_dict())
+	var want := var_to_bytes(bt.to_dict())
+	T.ok(BalanceTables.wire_matches(bt, reduced), "%s: a base reexpande igual ao servidor" % label)
+	T.ok(_client_bytes(reduced) == _client_bytes(full), "%s: cliente igual com a base e com as tabelas inteiras" % label)
+	T.ok(_client_bytes(reduced) == want, "%s: cliente igual ao servidor, byte a byte" % label)
+	var w := BalanceTables.balance_wire(bt)
+	T.ok(_client_bytes(w) == want, "%s: balance_wire dá ao cliente as tabelas do servidor" % label)
+	T.ok(var_to_bytes(w) == var_to_bytes(reduced), "%s: balance_wire manda a base (sem reserva)" % label)
+
+
+func test_base_wire_current_data() -> void:
+	var bt := BalanceTables.load_dir(DIR)
+	_check_base_wire(bt, "dados atuais")
+	var reduced: Dictionary = BalanceTables.encode(BalanceTables.base_tables(bt))
+	var items: Dictionary = reduced["items"]
+	T.ok(bt.get_table("items").size() > items.size(), "a base tem menos itens que a tabela expandida (%d < %d)" % [
+		items.size(), bt.get_table("items").size()])
+	for id in items:
+		T.ok(ItemQuality.base(id) == id, "só ids base no payload (%s)" % id)
+	T.ok(var_to_bytes(reduced).size() <= 400 * 1024, "payload da base até 400 KB (%d B)" % var_to_bytes(reduced).size())
+	for n in bt.to_dict():
+		if n != "items":
+			T.ok(reduced[n] == BalanceTables.encode(bt.get_table(n)), "tabela %s vai inteira" % n)
+
+
+func test_base_wire_edge_cases() -> void:
+	_check_base_wire(_server_from_base(func(d): d.progression.erase("quality_mult")), "sem quality_mult")
+	_check_base_wire(_server_from_base(func(d): d.progression.erase("craft_affix")), "sem craft_affix")
+	_check_base_wire(_server_from_base(func(d): d.erase("progression")), "sem progression")
+	_check_base_wire(_server_from_base(func(d): d.erase("recipes")), "sem recipes")
+	_check_base_wire(_server_from_base(func(d): d.progression.quality_mult = {"fina": 1.15}), "quality_mult só fina")
+	_check_base_wire(_server_from_base(func(d): d.progression.quality_mult = {"fina": 1.1234567, "obra": 1.9876543}),
+		"multiplicadores quebrados")
+	_check_base_wire(_server_from_base(func(d): d.items = {}), "itens vazios")
+	# id com sufixo no JSON-base: o _expand (com quality_mult) já o descarta no servidor, e a base também
+	_check_base_wire(_server_from_base(func(d): d.items["fake@fina"] = {"name": "x", "type": "material"}),
+		"id com @ no JSON-base")
+	# sem recipes nem itens o filtro não roda: vai tudo
+	var none := BalanceTables.from_dict({"rules": {"sell_ratio": 0.5}})
+	_check_base_wire(none, "só uma tabela")
+
+
+func test_base_wire_fallback() -> void:
+	var bt := BalanceTables.load_dir(DIR)
+	var full_bytes := var_to_bytes(BalanceTables.encode(bt.to_dict()))
+	var want := var_to_bytes(bt.to_dict())
+	# payload reduzido adulterado (falta um item-base, item com outro preço, receita a menos): vai a tabela inteira
+	var missing: Dictionary = BalanceTables.encode(BalanceTables.base_tables(bt))
+	missing.items.erase(missing.items.keys()[0])
+	var priced: Dictionary = BalanceTables.encode(BalanceTables.base_tables(bt))
+	priced.items["iron_sword"]["price"] = int(priced.items["iron_sword"]["price"]) + 1
+	var recipe: Dictionary = BalanceTables.encode(BalanceTables.base_tables(bt))
+	recipe.recipes.erase(recipe.recipes.keys()[0])
+	for case in [[missing, "falta um item-base"], [priced, "preço diferente"], [recipe, "receita a menos"]]:
+		T.ok(not BalanceTables.wire_matches(bt, case[0]), "%s: não confere" % case[1])
+		var w := BalanceTables.pick_wire(bt, case[0])
+		T.ok(var_to_bytes(w) == full_bytes, "%s: reserva = as tabelas inteiras de antes" % case[1])
+		T.ok(_client_bytes(w) == want, "%s: com a reserva o cliente fica igual ao servidor" % case[1])
+	# caso real (sem adulterar): sem quality_mult o _expand não roda, um id com @ do JSON fica no servidor e a base o
+	# tiraria; a conferência pega e manda tudo
+	var odd := _server_from_base(func(d):
+		d.progression.erase("quality_mult")
+		d.items["fake@fina"] = {"name": "x", "type": "material"})
+	T.ok(odd.get_table("items").has("fake@fina"), "servidor sem quality_mult guarda o id com @")
+	var w2 := BalanceTables.balance_wire(odd)
+	T.ok((w2["items"] as Dictionary).has("fake@fina"), "a reserva manda o id com @")
+	T.ok(_client_bytes(w2) == var_to_bytes(odd.to_dict()), "com a reserva o cliente fica igual ao servidor (id com @)")
+
+
+## Cor e vetor com mais de 4 casas: o encode os arredonda (já arredonda hoje, no payload completo da Fase 1), então
+## em nenhum dos dois caminhos o cliente fica byte a byte igual ao servidor. O critério é o cliente ficar igual nos
+## dois caminhos, e aí a base tem que ser usada (sem reserva).
+func _check_same_on_client(bt: BalanceTables, label: String) -> void:
+	var reduced: Dictionary = BalanceTables.encode(BalanceTables.base_tables(bt))
+	var full: Dictionary = BalanceTables.encode(bt.to_dict())
+	T.ok(_client_bytes(full) != var_to_bytes(bt.to_dict()), "%s: o payload completo já arredonda (o caso existe)" % label)
+	T.ok(_client_bytes(reduced) == _client_bytes(full), "%s: cliente igual com a base e com as tabelas inteiras" % label)
+	T.ok(BalanceTables.wire_matches(bt, reduced), "%s: confere" % label)
+	var w := BalanceTables.balance_wire(bt)
+	T.ok(var_to_bytes(w) == var_to_bytes(reduced), "%s: sem reserva, vai a base" % label)
+	T.ok(var_to_bytes(w).size() <= 400 * 1024, "%s: payload da base até 400 KB (%d B)" % [label, var_to_bytes(w).size()])
+	T.ok(_client_bytes(w) == _client_bytes(full), "%s: cliente igual ao da Fase 1" % label)
+
+
+func test_base_wire_high_precision() -> void:
+	var c := Color(0.123456, 0.654321, 0.111119, 0.987654)
+	var v3 := Vector3(0.1234567, 1.2345678, -2.3456789)
+	var v2 := Vector2(3.1415926, -0.0001234)
+	_check_same_on_client(_server_from_base(func(d): d.items["iron_sword"]["color"] = c), "cor de item")
+	_check_same_on_client(_server_from_base(func(d): d.items["iron_sword"]["grip"] = v3), "Vector3 de item")
+	_check_same_on_client(_server_from_base(func(d): d.items["iron_sword"]["offset"] = v2), "Vector2 de item")
+	_check_same_on_client(_server_from_base(func(d): d.enemies["slime"]["color"] = c), "cor fora de items")
+	_check_same_on_client(_server_from_base(func(d): d.progression["test_vec"] = v3), "vetor fora de items")
+	_check_same_on_client(_server_from_base(func(d):
+		d.items["iron_sword"]["color"] = c
+		d.items["iron_sword"]["grip"] = v3
+		d.items["iron_sword"]["offset"] = v2
+		d.enemies["slime"]["color"] = c
+		d.progression["test_vec"] = v3), "cor e vetores juntos")
+	# as variantes de qualidade herdam a cor/vetor da base: no cliente elas saem com o valor arredondado, igual
+	# ao caminho completo
+	var bt := _server_from_base(func(d): d.items["iron_sword"]["grip"] = v3)
+	var got := BalanceTables.from_dict(BalanceTables.decode(BalanceTables.balance_wire(bt)))
+	var want := BalanceTables.from_dict(BalanceTables.decode(BalanceTables.encode(bt.to_dict())))
+	T.ok(got.get_table("items").has("iron_sword@fina"), "variante fina existe no cliente")
+	T.eq(got.get_table("items")["iron_sword@fina"]["grip"], want.get_table("items")["iron_sword@fina"]["grip"],
+		"variante com o mesmo vetor que no caminho completo")
+
+
+## A reserva é exatamente o payload completo da Fase 1 (BalanceTables.encode(bt.to_dict())), também com valores
+## de alta precisão, e só entra quando o cliente teria um resultado diferente de verdade.
+func test_base_wire_fallback_is_phase1_payload() -> void:
+	var c := Color(0.123456, 0.654321, 0.111119, 0.987654)
+	var bt := _server_from_base(func(d):
+		d.items["iron_sword"]["color"] = c
+		d.enemies["slime"]["color"] = c)
+	var phase1 := var_to_bytes(BalanceTables.encode(bt.to_dict()))
+	var full: Dictionary = BalanceTables.encode(bt.to_dict())
+	# diferença real: falta um item-base no reduzido
+	var missing: Dictionary = BalanceTables.encode(BalanceTables.base_tables(bt))
+	missing.items.erase("iron_sword")
+	T.ok(_client_bytes(missing) != _client_bytes(full), "o cliente teria tabelas diferentes")
+	T.ok(not BalanceTables.wire_matches(bt, missing), "diferença real: não confere")
+	var w := BalanceTables.pick_wire(bt, missing)
+	T.ok(var_to_bytes(w) == phase1, "reserva = payload completo da Fase 1, byte a byte")
+	T.ok(not (w["items"] as Dictionary).is_empty() and (w["items"] as Dictionary).has("iron_sword@fina"),
+		"reserva leva as variantes (nada filtrado pela metade)")
+	T.ok(_client_bytes(w) == _client_bytes(full), "com a reserva o cliente fica como na Fase 1")
+	# diferença real num valor: um preço a mais
+	var priced: Dictionary = BalanceTables.encode(BalanceTables.base_tables(bt))
+	priced.items["iron_sword"]["price"] = int(priced.items["iron_sword"]["price"]) + 1
+	T.ok(var_to_bytes(BalanceTables.pick_wire(bt, priced)) == phase1, "preço diferente: reserva = Fase 1")
+	# caso real sem adulterar (sem quality_mult + id com @): a reserva também é o payload da Fase 1
+	var odd := _server_from_base(func(d):
+		d.progression.erase("quality_mult")
+		d.items["fake@fina"] = {"name": "x", "type": "material"})
+	T.ok(var_to_bytes(BalanceTables.balance_wire(odd)) == var_to_bytes(BalanceTables.encode(odd.to_dict())),
+		"id com @ sem quality_mult: reserva = payload completo da Fase 1")
+	# pick_wire não mexe no reduzido nem nas tabelas do servidor
+	var before := var_to_bytes(bt.to_dict())
+	var red_before := var_to_bytes(missing)
+	BalanceTables.pick_wire(bt, missing)
+	T.ok(var_to_bytes(bt.to_dict()) == before and var_to_bytes(missing) == red_before, "sem efeito colateral")

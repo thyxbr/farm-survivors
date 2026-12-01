@@ -44,6 +44,20 @@ var _angs := PackedFloat32Array()   # giro em Y de cada retângulo (0 nos discos
 ## Bioma do mapa (BiomeRules.of): cores do chão, do capim e da serra, plantas e árvores da encosta. Pôr antes do setup.
 var biome: Dictionary = BiomeRules.VALE
 var _river := PackedVector4Array()   # rios (MapRiver): (x, z, meia largura sem chão, 1 = começa um rio novo)
+## Cenário novo (EnvV2, posto pelo MapRoot): grama do SimpleGrassTextured no lugar dos tufos, arbustos novos e
+## árvores naturais na serra. Só visual; com false tudo fica como antes.
+var env_v2 := false
+## Árvores novas na serra (EnvV2, em todos os mapas): pinheiros, árvores do pântano, de gelo e secas da encosta.
+var trees_v2 := false
+## Mapa de altura do mapa (scripts/world/vale_heightmap.gd, posto pelo MapRoot antes do setup; I4): com ele, a
+## altura (height_at) e a colisão vêm do .vhm, igual no cliente, no solo e no servidor, e a caixa plana e os morros
+## côncavos saem. null = chão antigo (fórmula + caixa + morros côncavos). O visual continua o da fórmula.
+var vhm = null
+var _vhm_body: StaticBody3D
+## Visual do chão pelo Terrain3D (I4 Fase C; só cliente com tela e cenário novo, só com o .vhm): no lugar do plano,
+## da malha dos morros e da serra. Só visual: altura e colisão continuam do .vhm.
+const TERRAIN_VISUAL := "res://scripts/world/vale_terrain_visual.gd"
+var terrain_visual := false
 var _mat: ShaderMaterial
 var _noise_tex: NoiseTexture2D
 
@@ -65,26 +79,36 @@ func setup(map_half: float) -> void:
 	_mat.set_shader_parameter("noise_tex", _noise_tex)
 	_mat.set_shader_parameter("toon", ToonLook.enabled())
 	_grass_colors(_mat)
-	var ground := MeshInstance3D.new()
-	ground.name = "Ground"
-	var plane := PlaneMesh.new()
-	plane.size = Vector2(half * 2.6, half * 2.6)
-	ground.mesh = plane
-	ground.material_override = _mat
-	add_child(ground)
+	# (EnvV2.enabled() antes de tudo: sem tela, no editor ou com --visual-antigo a classe Terrain3D nem é lida)
+	terrain_visual = vhm != null and EnvV2.enabled() and ClassDB.class_exists("Terrain3D") \
+			and load(TERRAIN_VISUAL).can_use()
+	if not terrain_visual:
+		var ground := MeshInstance3D.new()
+		ground.name = "Ground"
+		var plane := PlaneMesh.new()
+		plane.size = Vector2(half * 2.6, half * 2.6)
+		ground.mesh = plane
+		ground.material_override = _mat
+		add_child(ground)
 	var body := StaticBody3D.new()
-	var cs := CollisionShape3D.new()
-	var box := BoxShape3D.new()
-	box.size = Vector3(half * 2.6, 1, half * 2.6)
-	cs.shape = box
-	cs.position.y = -0.5
-	body.add_child(cs)
+	if vhm == null:
+		var cs := CollisionShape3D.new()
+		var box := BoxShape3D.new()
+		box.size = Vector3(half * 2.6, 1, half * 2.6)
+		cs.shape = box
+		cs.position.y = -0.5
+		body.add_child(cs)
+	else:
+		body.name = "ChaoVHM"   # os blocos de HeightMapShape3D entram no build_terrain (quem só consulta a altura não paga)
+		_vhm_body = body
 	add_child(body)
 	# pegadas: só no jogo com tela; por load() porque o chão também é lido sem autoload (MapData, editor)
 	if DisplayServer.get_name() != "headless" and not Engine.is_editor_hint():
 		var prints: Node = load("res://scripts/world/footprints.gd").new()
 		add_child(prints)
 		prints.setup(_noise_tex, body)
+		if vhm != null:
+			prints.max_y = 0.02   # só no chão plano, como antes: o visual dos morros ainda é a malha antiga
 	_push()
 
 
@@ -235,9 +259,27 @@ func _on_pass_road(x: float, z: float) -> bool:
 	return out > PASS_BEND - 8.0 and out < PASS_LEN + 6.0 and absf(x - _pass_center(out)) < 3.2
 
 
-## Altura do terreno em (x, z); 0 no chão plano.
+## Altura do terreno em (x, z) do mapa; 0 no chão plano. Com o .vhm (vhm != null) é a dele, a mesma da colisão.
 func height_at(x: float, z: float) -> float:
+	if vhm != null:
+		var h: float = vhm.height_at(x + world_offset.x, z + world_offset.y)
+		if not is_nan(h):
+			return h
+	return _formula_h(x, z)
+
+
+## Altura pela fórmula (morros e serra): é o que o .vhm guarda nos vértices e o que a malha visual antiga desenha.
+func _formula_h(x: float, z: float) -> float:
 	return maxf(_peak_h(x, z), _ring_h(x, z))
+
+
+## Inclinação pela fórmula: decide capim e árvores da serra no visual antigo (igual a antes da I4).
+func _visual_slope(x: float, z: float) -> float:
+	var e := 0.75
+	var dx := _formula_h(x + e, z) - _formula_h(x - e, z)
+	var dz := _formula_h(x, z + e) - _formula_h(x, z - e)
+	var n := Vector3(-dx, 2.0 * e, -dz).normalized()
+	return 1.0 - n.y
 
 
 ## Inclinação (0 = plano, 1 = vertical) pela diferença de alturas em volta.
@@ -298,12 +340,24 @@ func _ring_h(x: float, z: float) -> float:
 ## add_mountain/border_mountains.
 func build_terrain() -> void:
 	var visual := DisplayServer.get_name() != "headless"
+	if vhm != null and _vhm_body != null and _vhm_body.get_child_count() == 0:
+		vhm.add_collision(_vhm_body, Vector3(world_offset.x, 0.0, world_offset.y))
+	if terrain_visual and is_inside_tree():
+		# Terrain3D no lugar do plano, dos morros e da serra (os dados estão em coordenadas do mundo)
+		var tv: Node3D = load(TERRAIN_VISUAL).new()
+		add_child(tv)
+		tv.build(-Vector3(world_offset.x, 0.0, world_offset.y))
+	elif terrain_visual:
+		terrain_visual = false   # fora da árvore não dá para montar: volta ao visual antigo
+		push_warning("ground: Terrain3D pedido fora da árvore; usando o visual antigo")
 	for pk in _peaks:
 		var r := pk.z + 1.0
-		_terrain_grid(Rect2(pk.x - r, pk.y - r, r * 2.0, r * 2.0), 1.6, false, true, visual)
+		if (vhm == null or visual) and not terrain_visual:   # com o .vhm a colisão dos morros é dele
+			_terrain_grid(Rect2(pk.x - r, pk.y - r, r * 2.0, r * 2.0), 1.6, false, vhm == null, visual)
 	if _ring_height > 0.0 and visual:
-		var ext := half + 150.0
-		_terrain_grid(Rect2(-ext, -ext, ext * 2.0, ext * 2.0), 5.0, true, false, true)
+		if not terrain_visual:
+			var ext := half + 150.0
+			_terrain_grid(Rect2(-ext, -ext, ext * 2.0, ext * 2.0), 5.0, true, false, true)
 		_ring_forest()
 
 
@@ -432,8 +486,16 @@ func _ring_forest() -> void:
 	var kinds: Array = (biome.ring_trees as Dictionary).keys()
 	var meshes: Array = []
 	var lists: Array = []
+	var fit: Array[float] = []   # escala da árvore nova para ter o porte da antiga (1 = modelo antigo)
 	for k in kinds:
-		meshes.append(_glb_mesh(load("res://assets/models/%s.glb" % k)))
+		var path := "res://assets/models/%s.glb" % k
+		if trees_v2 and EnvV2.swaps_tree(k):
+			var m := EnvV2.tree_mesh(k)
+			meshes.append(m)
+			fit.append(EnvV2.model_height(path) / maxf(m.get_aabb().end.y, 0.1))
+		else:
+			meshes.append(_glb_mesh(load(path)))
+			fit.append(1.0)
 		var arr: Array[Transform3D] = []
 		lists.append(arr)
 	var n := _mtn_noise()
@@ -444,7 +506,7 @@ func _ring_forest() -> void:
 		if out < 2.0:
 			continue
 		var h := _ring_h(p.x, p.y)
-		if h > _ring_height * 0.5 or slope_at(p.x, p.y) > 0.4:
+		if h > _ring_height * 0.5 or _visual_slope(p.x, p.y) > 0.4:
 			continue
 		if _pass_k(p.x, p.y, out) < 0.35:
 			continue   # o fundo da passagem do sul fica livre (a estrada passa por ali)
@@ -452,12 +514,12 @@ func _ring_forest() -> void:
 			continue   # bosques com clareiras, mais ralo para cima
 		var s := rng.randf_range(1.0, 1.9)
 		var xf := Transform3D(Basis().rotated(Vector3.UP, rng.randf() * TAU).scaled(Vector3(s, s * rng.randf_range(0.9, 1.2), s)),
-				Vector3(p.x, h - MTN_SINK - 0.1, p.y))
+				Vector3(p.x, (height_at(p.x, p.y) if terrain_visual else h - MTN_SINK) - 0.1, p.y))
 		var pick := rng.randf()
 		for k in kinds.size():
 			pick -= float(biome.ring_trees[kinds[k]])
 			if pick < 0.0 or k == kinds.size() - 1:
-				lists[k].append(xf)
+				lists[k].append(xf if fit[k] == 1.0 else Transform3D(xf.basis.scaled(Vector3.ONE * fit[k]), xf.origin))
 				break
 	for i in kinds.size():
 		_chunk(meshes[i], lists[i], [], Vector3.ZERO, 0.0, false, true)
@@ -600,9 +662,12 @@ func scatter_grass(seed_value: int, density := 0.55, keep_out: Array = [], spars
 							lows.append(Transform3D(fb, Vector3(q.x, y, q.y)))
 							low_tints.append(tint * rng.randf_range(0.9, 1.05))
 			var center := Vector3(x0 + CHUNK / 2.0, 0, z0 + CHUNK / 2.0)
-			_chunk(tuft, tufts, tints, center, TUFT_NEAR, true)
-			_chunk(tuft_far, tufts, tints, center, 60.0, true, false, TUFT_NEAR)
-			_chunk(tuft_low, lows, low_tints, center, TUFT_NEAR, true)
+			if env_v2:
+				_grass_v2(rng, clump, tufts, lows, center)
+			else:
+				_chunk(tuft, tufts, tints, center, TUFT_NEAR, true)
+				_chunk(tuft_far, tufts, tints, center, 60.0, true, false, TUFT_NEAR)
+				_chunk(tuft_low, lows, low_tints, center, TUFT_NEAR, true)
 			_chunk(flower, flowers, fcols, center, 50.0, false)
 			_scatter_plants(rng, clump, plant_meshes, box, plants, shapes, grassy, outs, few, center)
 			_scatter_flowers(rng, clump, flower_meshes, box, plants, shapes, grassy, outs, few, center)
@@ -611,6 +676,25 @@ func scatter_grass(seed_value: int, density := 0.55, keep_out: Array = [], spars
 			await get_tree().process_frame
 			if not is_inside_tree():
 				return   # trocaram de cena no meio
+
+
+## Cenário novo: a grama do SimpleGrassTextured nos mesmos lugares dos tufos (o que já respeita trilhas, props,
+## rios e áreas sem capim), menos densa que o capim antigo (aparece de longe, sem
+## rarear com a distância) e com capim alto nas touceiras cheias.
+func _grass_v2(rng: RandomNumberGenerator, clump: FastNoiseLite, tufts: Array[Transform3D], lows: Array[Transform3D],
+		center: Vector3) -> void:
+	var short: Array[Transform3D] = []
+	var tall: Array[Transform3D] = []
+	for t: Transform3D in tufts:
+		var rel := Transform3D(t.basis, t.origin - center)
+		short.append(rel)
+		var c := clump.get_noise_2d(t.origin.x, t.origin.z) * 0.5 + 0.5
+		if c > 0.72 and rng.randf() < 0.3:
+			tall.append(rel)
+	for i in range(0, lows.size(), 2):   # metade das touceiras baixas: menos grama, vista de longe
+		short.append(Transform3D(lows[i].basis, lows[i].origin - center))
+	EnvV2.add_grass_chunk(self, short, center)
+	EnvV2.add_grass_chunk(self, tall, center, true)
 
 
 ## Arbustos (alguns com frutinhas) e samambaias: mais nas touceiras cheias, nunca em trilhas,
@@ -643,6 +727,14 @@ func _scatter_plants(rng: RandomNumberGenerator, clump: FastNoiseLite, meshes: D
 		else:
 			berries.append(xf)
 	if meshes.is_empty():
+		return
+	if env_v2 and meshes.has("bush"):
+		# cenário novo: o arbusto natural, menor (entre o joelho e a cintura), no lugar dos dois arbustos antigos
+		var all: Array[Transform3D] = []
+		for xf: Transform3D in bushes + berries:
+			all.append(Transform3D(xf.basis.scaled(Vector3.ONE * EnvV2.BUSH_SCALE), xf.origin))
+		_chunk(meshes["fern"], ferns, [], center, 70.0, false)
+		_chunk(EnvV2.bush_mesh(), all, [], center, 70.0, false, true)
 		return
 	_chunk(meshes["fern"], ferns, [], center, 70.0, false)
 	_chunk(meshes["bush"], bushes, [], center, 110.0, false, true)
@@ -690,9 +782,10 @@ func _ground_y(p: Vector2) -> float:
 	var h := _peak_h(p.x, p.y)
 	if h < 0.05:
 		return 0.0
-	if h > 6.0 or slope_at(p.x, p.y) > 0.35:   # capim só no pé do morro (de longe vira névoa)
+	if h > 6.0 or _visual_slope(p.x, p.y) > 0.35:   # capim só no pé do morro (de longe vira névoa)
 		return -1.0
-	return h - MTN_SINK - 0.03
+	# Terrain3D: o chão visível é o do .vhm (sem o rebaixamento da malha antiga)
+	return (height_at(p.x, p.y) if terrain_visual else h - MTN_SINK) - 0.03
 
 
 ## Primeira malha de um GLB (os modelos de planta são um objeto só).

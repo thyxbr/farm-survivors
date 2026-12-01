@@ -65,6 +65,53 @@ func get_table(name: String) -> Dictionary:
 	return _tables.get(name, {})
 
 
+## Rede (Econ._balance): as tabelas com `items` só nos itens-base, sem as variantes de qualidade e de afixo.
+## Quem recebe faz from_dict, cujo _expand refaz as variantes a partir da base (ItemQuality.expand começa
+## copiando só os ids base), então elas não precisam viajar. Sem `items` ou sem `recipes` o _expand não roda e
+## nada é filtrado. Devolve tabelas DECODIFICADAS (cópia funda); o chamador faz encode.
+static func base_tables(bt: BalanceTables) -> Dictionary:
+	var d := bt.to_dict()
+	if d.has("items") and d.has("recipes"):
+		var items: Dictionary = d["items"]
+		var base := {}
+		for id in items:
+			if ItemQuality.base(id) == id:
+				base[id] = items[id]
+		d["items"] = base
+	return d
+
+
+## true se quem recebe `wire` (o argumento do _balance, já codificado) fica com as MESMAS tabelas que ficaria
+## recebendo o payload completo de `bt` (encode(bt.to_dict()), o da Fase 1). Compara os dois resultados depois do
+## processamento do cliente (decode + from_dict, que expande), byte a byte (var_to_bytes: tipos e ordem das
+## chaves inclusive). Não compara com as tabelas internas do servidor: o encode arredonda Color/Vector a 4 casas
+## e isso já acontece hoje no payload completo, então não é motivo para descartar o reduzido.
+static func wire_matches(bt: BalanceTables, wire: Dictionary) -> bool:
+	return _same_on_client(encode(bt.to_dict()), wire)
+
+
+## O argumento do _balance: as tabelas só com os itens-base (base_tables, codificadas), se o cliente ficar com o
+## mesmo resultado que teria com o payload completo; senão o payload completo, como antes (reserva).
+static func balance_wire(bt: BalanceTables) -> Dictionary:
+	return pick_wire(bt, encode(base_tables(bt)))
+
+
+## A escolha do balance_wire, com o payload reduzido vindo de fora (os testes passam um adulterado). A reserva é o
+## payload completo da Fase 1, o mesmo Dictionary usado na comparação.
+static func pick_wire(bt: BalanceTables, reduced: Dictionary) -> Dictionary:
+	var full: Dictionary = encode(bt.to_dict())
+	if _same_on_client(full, reduced):
+		return reduced
+	push_warning("Balance: os itens-base não dão no cliente o mesmo que as tabelas inteiras; o _balance vai inteiro")
+	return full
+
+
+## O que o cliente faz ao receber (Econ._balance -> Balance.apply): decode + from_dict. Os dois resultados, byte a
+## byte. O RPC em si (var_to_bytes/bytes_to_var) não altera o Dictionary.
+static func _same_on_client(full: Dictionary, reduced: Dictionary) -> bool:
+	return var_to_bytes(from_dict(decode(full))._tables) == var_to_bytes(from_dict(decode(reduced))._tables)
+
+
 func set_table(name: String, data: Dictionary) -> void:
 	_tables[name] = data
 

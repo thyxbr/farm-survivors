@@ -74,6 +74,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # terreno do continente (Git LFS, com cache): só baixa e confere se houver dados de terreno
+      - uses: ./.github/actions/lfs-terreno
+
       - name: Cache do Godot
         id: cache
         uses: actions/cache@v4
@@ -89,6 +92,10 @@ jobs:
           unzip -q /tmp/godot.zip -d /tmp
           mv "/tmp/Godot_v${GODOT_VERSION}-stable_linux.x86_64" ~/godot/godot
           chmod +x ~/godot/godot
+
+      # perfil do editor criado pelo próprio Godot num projeto vazio: sem ele, o primeiro import dá SCRIPT ERROR
+      # nos plugins de editor do SGT e do Terrain3D (ver a ação)
+      - uses: ./.github/actions/perfil-editor
 
       - name: Importar assets
         run: |
@@ -159,7 +166,11 @@ jobs:
   # tools/release/verify_package.gd do job export, mas com token só de leitura, checkout sem credencial, sem
   # secret, sem assinatura, sem numerar versão e sem git com escrita. Quando o projeto ainda não tem o
   # addons/terrain_3d, entra o Terrain3D 1.1.0 oficial (tools/release/terrain3d_overlay.sh: zip, árvore, DLL e
-  # .so fixados por SHA-256), para o pacote levar a DLL real. O resultado é só o artefato pacote-pr-terrain3d.
+  # .so fixados por SHA-256), para o pacote levar a DLL real; quando já tem, o addon do repositório é conferido
+  # contra os mesmos hashes (--verify). Os dados do terreno vêm do Git LFS pela mesma ação lfs-terreno dos
+  # testes e do export (sem ela o export levaria os ponteiros do LFS no lugar das regiões do Terrain3D) e são
+  # conferidos de novo DENTRO do exe exportado (tools/release/check_terrain_pck.gd).
+  # O resultado é só o artefato pacote-pr-terrain3d.
   package-pr:
     name: Validar pacote com Terrain3D (sem publicar)
     needs: test
@@ -186,6 +197,11 @@ jobs:
         with:
           persist-credentials: false   # nenhum git com escrita aqui
 
+      # terreno do continente (Git LFS, com cache), ANTES do import e do export: o pacote tem que levar os dados
+      # reais e não os ponteiros do LFS. A ação baixa só scenes/continente/terrain/** (repositório público: o
+      # git lfs pull não precisa de credencial) e confere tudo contra terrain_manifest.sha256.
+      - uses: ./.github/actions/lfs-terreno
+
       - name: Cache do Godot
         id: cache
         uses: actions/cache@v4
@@ -201,6 +217,9 @@ jobs:
           unzip -q /tmp/godot.zip -d /tmp
           mv "/tmp/Godot_v${GODOT_VERSION}-stable_linux.x86_64" ~/godot/godot
           chmod +x ~/godot/godot
+
+      # perfil do editor antes do primeiro import (ver .github/actions/perfil-editor)
+      - uses: ./.github/actions/perfil-editor
 
       - name: Cache do template de export (Windows)
         id: tcache
@@ -223,10 +242,10 @@ jobs:
       - name: Terrain3D oficial (overlay fixado por SHA-256)
         run: |
           if [ -e addons/terrain_3d ]; then
-            echo "O projeto já tem addons/terrain_3d: valida o addon do repositório, sem overlay."
+            echo "O projeto já tem addons/terrain_3d: confere o addon do repositório contra o oficial fixado, sem overlay."
+            bash tools/release/terrain3d_overlay.sh --verify .
           else
             bash tools/release/terrain3d_overlay.sh . "$RUNNER_TEMP/terrain3d"
-            echo "T3D_OVERLAY=1" >> "$GITHUB_ENV"
           fi
           test -s "addons/terrain_3d/bin/$DLL" && test -s addons/terrain_3d/terrain.gdextension && test -s addons/terrain_3d/LICENSE.txt
 
@@ -256,10 +275,27 @@ jobs:
           grep -qx "\[package\] OK" check.log || { echo "::error::O verify_package --check-build não fechou OK"; exit 1; }
           grep -qx "\[package\] bibliotecas esperadas por este projeto: $DLL" check.log \
             || { echo "::error::O verify_package não esperou a DLL do Terrain3D"; exit 1; }
-          # com o overlay, a DLL que o export copiou tem que ser exatamente a oficial fixada
-          if [ "${T3D_OVERLAY:-0}" = 1 ] && [ "$(sha256sum "build/$DLL" | cut -c1-64)" != "$DLL_SHA" ]; then
+          # com o overlay ou com o addon do repositório (conferido acima), a DLL que o export copiou tem que ser
+          # exatamente a oficial fixada
+          if [ "$(sha256sum "build/$DLL" | cut -c1-64)" != "$DLL_SHA" ]; then
             echo "::error::A DLL do export não é a do Terrain3D 1.1.0 fixada"
             exit 1
+          fi
+
+      # os dados do terreno DENTRO do exe exportado (PCK embutido), lidos de lá e conferidos contra o manifesto:
+      # ponteiro do LFS, arquivo faltando ou região a mais falham. Roda num projeto vazio (ver o script).
+      - name: Conferir o terreno dentro do exe
+        run: |
+          if [ -f scenes/continente/terrain/terrain_manifest.sha256 ]; then
+            t="$RUNNER_TEMP/terreno-pck"
+            rm -rf "$t"; mkdir -p "$t"
+            printf 'config_version=5\n' > "$t/project.godot"
+            cp tools/release/check_terrain_pck.gd "$t/"
+            ~/godot/godot --headless --path "$t" -s res://check_terrain_pck.gd -- \
+              --pck="$PWD/build/EcosDeValdoria.exe" --manifest="$PWD/scenes/continente/terrain/terrain_manifest.sha256" | tee terrain_pck.log
+            grep -qx "\[terreno-pck\] OK" terrain_pck.log || { echo "::error::O exe exportado não leva os dados reais do terreno"; exit 1; }
+          else
+            echo "sem dados de terreno no repositório: nada a conferir no exe"
           fi
 
       # versão do project.godot, sem numerar nem gravar nada; a url é só texto (nada é publicado)
@@ -383,6 +419,9 @@ jobs:
         with:
           fetch-depth: 0   # histórico e tags, para comparar com a última release
 
+      # terreno do continente (Git LFS, com cache): o cliente exportado leva o terreno
+      - uses: ./.github/actions/lfs-terreno
+
       # A versão é numerada aqui, no merge, e não nos PRs: dois PRs abertos ao mesmo tempo escolhiam o mesmo
       # número e conflitavam. Regra: se algo do jogo (fora de docs/testes/CI/ferramentas) mudou desde a tag da
       # última release, a versão nova é a última com o minor +1 (0.99.0 → 0.100.0). Se o project.godot já
@@ -444,6 +483,10 @@ jobs:
           mv "/tmp/Godot_v${GODOT_VERSION}-stable_linux.x86_64" ~/godot/godot
           chmod +x ~/godot/godot
 
+      # perfil do editor antes do primeiro import (ver .github/actions/perfil-editor), igual ao package-pr
+      - uses: ./.github/actions/perfil-editor
+        if: steps.ver.outputs.skip == 'false'
+
       # o pacote completo de templates tem ~1 GB; guardamos só o do Windows
       - name: Cache do template de export (Windows)
         if: steps.ver.outputs.skip == 'false'
@@ -479,6 +522,25 @@ jobs:
       - name: Conferir o que o export gerou
         if: steps.ver.outputs.skip == 'false'
         run: ~/godot/godot --headless --path . -s res://tools/release/verify_package.gd -- --check-build=build
+
+      # as mesmas conferências do package-pr antes de assinar e publicar: o addon Terrain3D do repositório é o
+      # oficial fixado (árvore, DLL e .so) e o exe leva os dados reais do terreno (não os ponteiros do LFS)
+      - name: Conferir o Terrain3D e o terreno dentro do exe
+        if: steps.ver.outputs.skip == 'false'
+        shell: bash
+        run: |
+          if [ -e addons/terrain_3d ]; then
+            bash tools/release/terrain3d_overlay.sh --verify .
+          fi
+          if [ -f scenes/continente/terrain/terrain_manifest.sha256 ]; then
+            t="$RUNNER_TEMP/terreno-pck"
+            rm -rf "$t"; mkdir -p "$t"
+            printf 'config_version=5\n' > "$t/project.godot"
+            cp tools/release/check_terrain_pck.gd "$t/"
+            ~/godot/godot --headless --path "$t" -s res://check_terrain_pck.gd -- \
+              --pck="$PWD/build/EcosDeValdoria.exe" --manifest="$PWD/scenes/continente/terrain/terrain_manifest.sha256" | tee terrain_pck.log
+            grep -qx "\[terreno-pck\] OK" terrain_pck.log || { echo "::error::O exe exportado não leva os dados reais do terreno"; exit 1; }
+          fi
 
       # Assinatura digital (SignPath Foundation): sem ela o Controle Inteligente de Aplicativos do
       # Windows 11 barra o exe. Só roda quando a variável SIGNPATH_ORGANIZATION_ID existe no repositório

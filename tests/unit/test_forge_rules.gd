@@ -38,7 +38,7 @@ func test_overheat_is_faster() -> void:
 
 
 func test_cone_hits_front_misses_side_and_back() -> void:
-	var o := Vector3(-800, 0, -44)
+	var o := Vector3(2048, 0, 6100)   # Galerias Profundas (dg_mina), na Faixa de Interiores
 	var d := Vector3(0, 0, 1)
 	T.ok(ForgeRules.in_cone(o, d, o + Vector3(0, 0, 6)), "à frente: leva")
 	T.ok(ForgeRules.in_cone(o, d, o + Vector3(2.5, 0.4, 6)), "dentro da abertura: leva")
@@ -75,7 +75,7 @@ func test_trail_burns_who_steps() -> void:
 
 
 func test_rune_points_deterministic_and_spread() -> void:
-	var c := Vector3(-800, 0, -44)
+	var c := Vector3(2048, 0, 6100)
 	var a := ForgeRules.rune_points(77, c, Vector3(0, 0, 1))
 	var b := ForgeRules.rune_points(77, c, Vector3(0, 0, 1))
 	T.eq(a, b, "mesma semente, mesmos pontos (servidor e cliente)")

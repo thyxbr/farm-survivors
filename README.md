@@ -338,6 +338,24 @@ Dockerfile            imagem do servidor dedicado
 O mapa, a UI e as animações são montados por código; para mudar dados de itens, missões,
 inimigos e horda edite `data/balance/*.json` (cores como `{"$c": [r, g, b, a]}`) e suba a versão.
 
+## Terreno do continente (Git LFS)
+Os dados do Terrain3D do continente (`scenes/continente/terrain/terrain_data_512/*.res`, ~33 MB) ficam no
+**Git LFS**. O mapa de altura do servidor (`scenes/continente/terrain/heightmap.vhm`, opção B) fica no git normal,
+para o servidor não depender de LFS. Antes de clonar, instale o Git LFS uma vez:
+```
+git lfs install
+git clone https://github.com/thyxbr/farm-survivors.git
+```
+Num clone feito sem o LFS, os `.res` ficam como ponteiros de ~130 bytes e o terreno não carrega: rode
+`git lfs pull`. Para conferir os arquivos contra o manifesto (`terrain_manifest.sha256`):
+```
+bash tools/check_terrain_data.sh
+```
+O CI baixa o LFS com cache (`.github/actions/lfs-terreno`): cada download conta na cota mensal de banda do LFS do
+dono do repositório (10 GiB no plano gratuito). Os dados mudam só pelo gerador do continente; cada versão nova do
+terreno ocupa ~33 MB de armazenamento LFS para sempre (objetos enviados não podem ser apagados sem recriar o
+repositório). A pasta `terrain_data/` (geração antiga de 256 m) não é versionada.
+
 ## Regerar os modelos
 ```
 "C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" --background --factory-startup --python tools/blender/build_assets.py

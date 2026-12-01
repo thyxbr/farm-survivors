@@ -12,3 +12,5 @@ docs
 Dockerfile
 .dockerignore
 .github
+# terreno do continente: as regiões do Terrain3D são só do cliente; o servidor usa o heightmap.vhm (opção B)
+scenes/continente/terrain/terrain_data_512

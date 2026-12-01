@@ -126,6 +126,10 @@ func make_ground(world_offset := Vector2.ZERO) -> Node3D:
 	g.name = "Ground_" + map_id
 	g.world_offset = world_offset
 	g.biome = BiomeRules.of(map_id)
+	g.env_v2 = EnvV2.active(map_id)   # cenário novo: grama e arbustos (só visual)
+	g.trees_v2 = EnvV2.trees_enabled()   # árvores novas também na serra (todos os mapas)
+	# altura e colisão do .vhm (I4: só o Vale; o mesmo arquivo no cliente, no solo, no servidor e no editor)
+	g.vhm = load("res://scripts/world/vale_heightmap.gd").for_map(map_id)
 	g.setup(half)
 	for p in paint_data():
 		if p.disc:

@@ -90,6 +90,26 @@ var db_path := ""
 var admin_users := PackedStringArray()
 
 var _next_enemy_id := 1
+## Servidor com `--metrics=<arquivo>`: instrumentação (scripts/server/server_metrics.gd); null = desligada.
+var metrics: Node = null
+## Servidor: área de interesse dos monstros (Etapa 2, Passo 2; scripts/server/enemy_interest.gd). Cada jogador
+## recebe spawn, snapshot, acerto, morte e sumiço só dos monstros do conjunto dele, decidido aqui. null =
+## desligada (`--aoi=off`, para comparar): todos recebem todos os monstros, como antes.
+## Raios, célula e frequência são hipóteses, ajustáveis por `--aoi-cell=`, `--aoi-enter=`, `--aoi-exit=`,
+## `--aoi-combat=`, `--aoi-hz=` e `--aoi-jump=` (ver docs/mundo/etapa2/PASSO_2_AOI_MONSTROS.md).
+var aoi: EnemyInterest = null
+## Com --metrics e carga sintética: os conjuntos das réplicas sintéticas (não são peers: nada é mandado, só
+## contado), na mesma grade do `aoi`, para medir o custo da AOI com mais de MAX_PLAYERS.
+var _aoi_synth: EnemyInterest = null
+var aoi_hz := 5.0
+## Observador fora de ±AOI_MAX_COORD m não tem conjunto (o mundo de hoje fica dentro de ±1.100 m).
+const AOI_MAX_COORD := 100000.0
+## Salto de posição (m) entre dois estados que conta como teleporte: o conjunto é refeito no mesmo quadro.
+var aoi_jump := 30.0
+## `--aoi-debug`: imprime cada mudança de conjunto (diagnóstico; desligado por padrão).
+var aoi_debug := false
+var _aoi_t := 0.0
+var _aoi_dirty := {}      # peer -> true: refazer o conjunto já (entrou no mundo ou saltou de lugar)
 var snapshots_received := 0
 var _stats_t := 0.0
 var _snapshots_sent := 0
@@ -218,6 +238,12 @@ func start_server() -> void:
 	else:
 		get_tree().quit(1)
 		return
+	# tabelas de balanceamento prontas para a rede ANTES de abrir a porta UDP: montagem e validação do payload
+	# do _balance ficam na subida, e nenhum _register as paga (o socket ainda não existe, ninguém conecta antes)
+	var t_wire := Time.get_ticks_msec()
+	var wire := Econ.server_prepare_balance()
+	print("[server] tabelas para a rede prontas em %d ms (%d de %d itens no payload)" % [Time.get_ticks_msec() - t_wire,
+		(wire.get("items", {}) as Dictionary).size(), Balance.tables.get_table("items").size()])
 	var peer := ENetMultiplayerPeer.new()
 	var err := peer.create_server(port, MAX_PLAYERS)
 	if err != OK:
@@ -227,6 +253,10 @@ func start_server() -> void:
 	multiplayer.multiplayer_peer = peer
 	mode = Mode.SERVER
 	Engine.max_fps = 60
+	if Array(OS.get_cmdline_user_args()).any(func(a: String) -> bool: return a.begins_with("--metrics=")):
+		metrics = load("res://scripts/server/server_metrics.gd").new()
+		add_child(metrics)
+	_aoi_setup(OS.get_cmdline_user_args())
 	print("[server] Ecos de Valdoria v%s ouvindo em UDP %d (máx. %d jogadores)" % [version(), port, MAX_PLAYERS])
 	get_tree().change_scene_to_file(WORLD_SCENE)
 
@@ -294,6 +324,7 @@ func _drop_player(id: int) -> void:
 	var char_id := int(players[id].get("char", 0))
 	players.erase(id)
 	last_pos.erase(id)
+	_aoi_forget(id)
 	_last_heal.erase(id)
 	_last_ally.erase(id)
 	_remove_remote_player(id)
@@ -405,7 +436,8 @@ func _enter_world(id: int, char_id: int) -> void:
 		"title": _title_of(char_id)}
 	print("[server] %s entrou com %s (personagem %d, peer %d, conta %d, %d online)" % [sel.name, shown, char_id, id,
 		sel.account, players.size()])
-	# tabelas e personagem antes do _accepted (mesmo canal confiável: chegam antes da troca de cena)
+	# personagem antes do _accepted (mesmo canal confiável: chega antes da troca de cena); as tabelas já foram no
+	# _register desta conexão (Econ.server_send_balance)
 	Econ.server_send_initial(id, char_id)
 	Weather.server_send_clock(id)   # estação, hora do jogo e clima pelo relógio do servidor
 	_accepted.rpc_id(id, players)
@@ -485,7 +517,9 @@ func _client_ready() -> void:
 	for pid in players:
 		if pid != id:
 			_player_joined.rpc_id(id, pid, players[pid])
-	send_zone_enemies(id)
+	# com a área de interesse, os monstros perto chegam no primeiro estado de posição dele (_aoi_dirty)
+	if aoi == null:
+		send_zone_enemies(id)
 	Econ.server_send_depleted(id)   # veios e árvores que outros já coletaram somem para ele também
 	Hub.server_send_state(id)   # recordes (o mestre das passivas e o quadro da vila mostram)
 	if not _lobby.is_empty():
@@ -500,6 +534,7 @@ func server_set_zone(id: int, zone: String) -> void:
 	var old: String = players[id].get("zone", "loading")
 	_remove_remote_player(id)
 	last_pos.erase(id)   # outra zona, outras coordenadas
+	_aoi_forget(id)   # o cliente recomeça sem réplicas de monstro (mundo novo ou saindo dele)
 	players[id].zone = zone
 	players[id].ready = true
 	if old != zone:
@@ -610,6 +645,13 @@ func _physics_process(delta: float) -> void:
 				Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0])
 			_stats_t = 0.0
 			_snapshots_sent = 0
+		if aoi != null:
+			_aoi_t -= delta
+			if _aoi_t <= 0.001:
+				_aoi_t = maxf(_aoi_t + 1.0 / aoi_hz, 0.0)
+				_aoi_update(true)
+			elif not _aoi_dirty.is_empty():
+				_aoi_update(false)   # só quem entrou no mundo ou saltou de lugar, sem esperar o próximo ciclo
 		_snap_t -= delta
 		if _snap_t <= 0.001:
 			_snap_t = maxf(_snap_t + 1.0 / SEND_RATE, 0.0)
@@ -639,9 +681,14 @@ func server_register_enemy(e: Enemy) -> void:
 	e.net_id = _next_enemy_id
 	_next_enemy_id += 1
 	enemies[e.net_id] = e
-	for pid in _enemy_peers(e):
+	# com a área de interesse, só quem está perto recebe o monstro novo agora; quem chegar perto depois o
+	# recebe no refresh (_aoi_update)
+	var to := aoi.offer(e.net_id, e.global_position, _aoi_peer_positions()) if aoi != null else _ready_peers()
+	for pid in to:
 		_enemy_spawned.rpc_id(pid, e.net_id, e.kind, e.global_position, e.model.rotation.y, e.max_hp, e.hp, _enemy_flags(e), e.level,
 			e.area)
+	if metrics:
+		metrics.sent_args("enemy_spawned", to, [e.net_id, e.kind, e.global_position, 0.0, e.max_hp, e.hp, 0, e.level, e.area])
 
 
 ## Bits do spawn: 1 = horda, 2 = elite (da horda ou do mundo).
@@ -649,14 +696,25 @@ static func _enemy_flags(e: Enemy) -> int:
 	return (1 if e.horde else 0) | (2 if e.elite else 0) | (4 if e.chief else 0)
 
 
-## Quem vê os inimigos: os jogadores em Valdoria.
-func _enemy_peers(_e: Enemy) -> Array:
-	return _ready_peers()
+## Quem vê o inimigo: com a área de interesse, quem o tem no conjunto (recebeu o spawn e ainda não o sumiço);
+## sem ela, todos os jogadores em Valdoria.
+func _enemy_peers(e: Enemy) -> Array:
+	return _aoi_live(aoi.peers_seeing(e.net_id)) if aoi != null else _ready_peers()
 
 
 func unregister_enemy(e: Enemy) -> void:
 	if enemies.get(e.net_id) == e:
 		enemies.erase(e.net_id)
+		if aoi != null:
+			# nó apagado sem morte nem sumiço avisados (fim da Horda, cena saindo): quem ainda o tinha apaga a
+			# réplica, em vez de ficar com um monstro parado para sempre
+			var had := aoi.untrack(e.net_id)
+			if _aoi_synth != null:
+				_aoi_synth.untrack(e.net_id)
+			for pid in _aoi_live(had):
+				_send_unseen(pid, PackedInt32Array([e.net_id]))
+			if aoi_debug and not had.is_empty():
+				print("[aoi] %s %d apagado sem aviso: sumiço para %s" % [e.kind, e.net_id, str(had)])
 
 
 func server_enemy_killed(e: Enemy) -> void:
@@ -697,67 +755,294 @@ func server_enemy_killed(e: Enemy) -> void:
 						"color": Color(0.7, 0.85, 1.0)}])
 			if r.loot:
 				_kill_reward.rpc_id(pid, e.kind, int(r.xp), pos)
-	for pid in _enemy_peers(e):
+	var to := _enemy_peers(e)
+	for pid in to:
 		_enemy_died.rpc_id(pid, e.net_id)
+	if metrics:
+		metrics.sent_args("enemy_died", to, [e.net_id])
+	if aoi_debug: print("[aoi] %s %d morreu: morte para %s" % [e.kind, e.net_id, str(to)])
+	_aoi_untrack(e.net_id)   # morto sai de todos os conjuntos: quem o via recebeu a morte, não o sumiço
 
 
 ## Monstro abatido pela guarda da vila (Enemy.guard_kill): ninguém ganha nada, as réplicas só veem a morte.
 func server_enemy_guard_killed(e: Enemy) -> void:
-	for pid in _enemy_peers(e):
+	var to := _enemy_peers(e)
+	for pid in to:
 		_enemy_guarded.rpc_id(pid, e.net_id)
+	if metrics:
+		metrics.sent_args("enemy_guarded", to, [e.net_id])
+	if aoi_debug: print("[aoi] %s %d abatido pela guarda: para %s" % [e.kind, e.net_id, str(to)])
+	_aoi_untrack(e.net_id)
 
 
 ## Inimigo que some sem morrer (guarda de covil que voltou a dormir): sem recompensa, só sai das réplicas.
 func server_enemy_despawn(e: Enemy) -> void:
 	if e.net_id == 0:
 		return
-	for pid in _enemy_peers(e):
+	var to := _enemy_peers(e)
+	for pid in to:
 		_enemy_gone.rpc_id(pid, e.net_id)
+	if metrics:
+		metrics.sent_args("enemy_gone", to, [e.net_id])
+	if aoi_debug: print("[aoi] %s %d sumiu: para %s" % [e.kind, e.net_id, str(to)])
+	_aoi_untrack(e.net_id)   # antes do unregister: quem o via já recebeu o _enemy_gone
 	unregister_enemy(e)
 
 
 func _send_enemy_snapshot() -> void:
 	if enemies.is_empty():
 		return
+	if aoi != null:
+		_send_enemy_snapshot_aoi()
+		return
+	var t0 := Time.get_ticks_usec() if metrics else 0
 	var snap_world := PackedFloat32Array()
 	for net_id in enemies:
 		var e: Enemy = enemies[net_id]
 		if not is_instance_valid(e) or e.dead:
 			continue
-		var p := e.global_position
-		var flags := (1 if e.slow_timer > 0 else 0) | (2 if e.enraged else 0)
-		if e.state == "attack" and e.attack_kind in ["throw", "acid_rain", "roots"]:   # Kobold e Mãe-Verme: onde cai
-			flags = ThrowRules.pack_flags(flags, e.throw_point - p)
-		elif e.state == "attack" and e.attack_kind in ["rockfall", "spores"]:   # Mãe-Verme: semente das pedras (BossRules)
-			flags = BossRules.pack_seed(flags, e.boss_seed)
-		elif e.state == "attack" and e.ai() == "herald" and e.attack_kind in ["swing", "volley"]:   # Arauto: a direção
-			flags = ThrowRules.pack_flags(flags, e.throw_point - p)
-		elif e.state == "attack" and e.attack_kind in ["voids", "mirage"]:   # Arauto: semente das zonas e da roda
-			flags = BossRules.pack_seed(flags, e.boss_seed)
-		if e.state == "attack" and e.attack_kind == "hammer":   # Forjador: para onde aponta o cone da Martelada
-			flags = ThrowRules.pack_flags(flags, e.throw_point - p)
-		if e.shielded:   # Forjador: Escudo Rúnico de pé (ForgeRules.SHIELD_FLAG)
-			flags |= ForgeRules.SHIELD_FLAG
-		if e.state == "attack" and e.attack_kind == "breath":   # Sentinela: direção inicial e sentido do sopro
-			flags = ThrowRules.pack_flags(flags, e.throw_point - p)
-		elif e.state == "attack" and e.attack_kind == "icicles":   # Sentinela: semente das estacas
-			flags = BossRules.pack_seed(flags, e.boss_seed)
-		if e.ai() == "blizzard":   # Sentinela: braseiros acesos nos bits altos
-			flags = BlizzardRules.pack_mask(flags, e.brazier_mask())
-		if e.taunt_t > 0.0:
-			flags |= Enemy.TAUNT_FLAG   # provocado: as réplicas mostram os olhos vermelhos (depois dos pacotes acima)
-		var row := [net_id, p.x, p.y, p.z, e.model.rotation.y, e.hp,
-			max(0, STATES.find(e.state)), e.attack_timer, max(0, ATTACK_KINDS.find(e.attack_kind)), flags,
-			e.status.mask()]
-		snap_world.append_array(row)
+		snap_world.append_array(_snapshot_row(net_id, e))
 	if snap_world.is_empty():
 		return
+	if metrics:
+		metrics.snapshot_built(snap_world.size() / SNAP_STRIDE, 8 + snap_world.size() * 4, Time.get_ticks_usec() - t0)
 	var peers := _ready_peers()
 	if peers.is_empty():
 		return
 	_snapshots_sent += 1
+	if metrics:
+		metrics.sent("enemy_snapshot", peers, 8 + snap_world.size() * 4)
 	for pid in peers:
 		_enemy_snapshot.rpc_id(pid, snap_world)
+
+
+## Uma linha do snapshot (SNAP_STRIDE valores) de um monstro vivo. A mesma com e sem área de interesse.
+func _snapshot_row(net_id: int, e: Enemy) -> Array:
+	var p := e.global_position
+	var flags := (1 if e.slow_timer > 0 else 0) | (2 if e.enraged else 0)
+	if e.state == "attack" and e.attack_kind in ["throw", "acid_rain", "roots"]:   # Kobold e Mãe-Verme: onde cai
+		flags = ThrowRules.pack_flags(flags, e.throw_point - p)
+	elif e.state == "attack" and e.attack_kind in ["rockfall", "spores"]:   # Mãe-Verme: semente das pedras (BossRules)
+		flags = BossRules.pack_seed(flags, e.boss_seed)
+	elif e.state == "attack" and e.ai() == "herald" and e.attack_kind in ["swing", "volley"]:   # Arauto: a direção
+		flags = ThrowRules.pack_flags(flags, e.throw_point - p)
+	elif e.state == "attack" and e.attack_kind in ["voids", "mirage"]:   # Arauto: semente das zonas e da roda
+		flags = BossRules.pack_seed(flags, e.boss_seed)
+	if e.state == "attack" and e.attack_kind == "hammer":   # Forjador: para onde aponta o cone da Martelada
+		flags = ThrowRules.pack_flags(flags, e.throw_point - p)
+	if e.shielded:   # Forjador: Escudo Rúnico de pé (ForgeRules.SHIELD_FLAG)
+		flags |= ForgeRules.SHIELD_FLAG
+	if e.state == "attack" and e.attack_kind == "breath":   # Sentinela: direção inicial e sentido do sopro
+		flags = ThrowRules.pack_flags(flags, e.throw_point - p)
+	elif e.state == "attack" and e.attack_kind == "icicles":   # Sentinela: semente das estacas
+		flags = BossRules.pack_seed(flags, e.boss_seed)
+	if e.ai() == "blizzard":   # Sentinela: braseiros acesos nos bits altos
+		flags = BlizzardRules.pack_mask(flags, e.brazier_mask())
+	if e.taunt_t > 0.0:
+		flags |= Enemy.TAUNT_FLAG   # provocado: as réplicas mostram os olhos vermelhos (depois dos pacotes acima)
+	return [net_id, p.x, p.y, p.z, e.model.rotation.y, e.hp,
+		max(0, STATES.find(e.state)), e.attack_timer, max(0, ATTACK_KINDS.find(e.attack_kind)), flags,
+		e.status.mask()]
+
+
+# ---------------------------------------------------------------- área de interesse dos monstros (servidor)
+## Liga a área de interesse (padrão) ou não (`--aoi=off`), com os parâmetros de teste.
+func _aoi_setup(args: PackedStringArray) -> void:
+	var on := true
+	var cell := 64.0
+	var enter := 120.0
+	var leave := 140.0
+	var combat := 220.0
+	for a in args:
+		if a == "--aoi=off":
+			on = false
+		elif a.begins_with("--aoi-cell="):
+			cell = float(a.substr(11))
+		elif a.begins_with("--aoi-enter="):
+			enter = float(a.substr(12))
+		elif a.begins_with("--aoi-exit="):
+			leave = float(a.substr(11))
+		elif a.begins_with("--aoi-combat="):
+			combat = float(a.substr(13))
+		elif a.begins_with("--aoi-hz="):
+			aoi_hz = clampf(float(a.substr(9)), 1.0, 60.0)
+		elif a.begins_with("--aoi-jump="):
+			aoi_jump = maxf(1.0, float(a.substr(11)))
+		elif a == "--aoi-debug":
+			aoi_debug = true
+	if not on:
+		print("[server] área de interesse dos monstros DESLIGADA (--aoi=off): todos recebem todos os monstros")
+		return
+	aoi = EnemyInterest.new(cell, enter, leave, combat)
+	if metrics != null and metrics.has_method("synth_observers"):
+		_aoi_synth = EnemyInterest.new(cell, enter, leave, combat)
+		_aoi_synth.grid = aoi.grid   # a mesma grade: só os conjuntos são à parte
+	print("[server] área de interesse dos monstros: célula %.0f m, entra a %.0f m, sai a %.0f m (%.0f m em combate), %.0f Hz" % [
+		aoi.grid.cell, aoi.enter_r, aoi.exit_r, aoi.combat_r, aoi_hz])
+
+
+## Posição conhecida de cada jogador pronto em Valdoria (INF = ainda não mandou estado).
+## Uma posição fora de ±AOI_MAX_COORD (só um cliente adulterado manda) conta como desconhecida.
+func _aoi_peer_positions() -> Dictionary:
+	var out := {}
+	for pid in _ready_peers():
+		var p: Vector3 = last_pos.get(pid, Vector3.INF)
+		if not p.is_finite() or absf(p.x) > AOI_MAX_COORD or absf(p.z) > AOI_MAX_COORD:
+			p = Vector3.INF
+		out[pid] = p
+	return out
+
+
+## Só os peers ainda prontos e conectados: o conjunto de quem está saindo fica até o próximo ciclo, mas nenhuma
+## mensagem vai para ele (o mesmo filtro que _ready_peers dava antes da AOI).
+func _aoi_live(pids: Array) -> Array:
+	if pids.is_empty():
+		return pids
+	var ready := _ready_peers()
+	return pids.filter(func(p: int) -> bool: return p in ready)
+
+
+func _aoi_forget(id: int) -> void:
+	if aoi != null:
+		aoi.forget_peer(id)
+	_aoi_dirty.erase(id)
+
+
+func _aoi_untrack(net_id: int) -> void:
+	if aoi != null:
+		aoi.untrack(net_id)
+	if _aoi_synth != null:
+		_aoi_synth.untrack(net_id)
+
+
+## Atualiza a grade com as posições dos monstros (`all`) e refaz os conjuntos: de todos os jogadores (`all`) ou
+## só dos marcados em _aoi_dirty. Manda o spawn de quem entrou e um _enemy_unseen com quem saiu.
+func _aoi_update(all: bool) -> void:
+	var t0 := Time.get_ticks_usec() if metrics else 0
+	if all:
+		for net_id in enemies.keys():
+			var e: Enemy = enemies[net_id]
+			if not is_instance_valid(e):
+				continue
+			if e.dead:
+				# morto sem o aviso de morte (não devia acontecer): quem o tinha apaga a réplica
+				if aoi.grid.has(net_id):
+					for pid in _aoi_live(aoi.untrack(net_id)):
+						_send_unseen(pid, PackedInt32Array([net_id]))
+					if _aoi_synth != null:
+						_aoi_synth.untrack(net_id)
+				continue
+			aoi.track(net_id, e.global_position)
+	var pos := _aoi_peer_positions()
+	for pid in aoi.seen.keys():
+		if not pos.has(pid):
+			aoi.forget_peer(pid)   # saiu do mundo sem passar por _aoi_forget (seguro: o cliente já apagou tudo)
+	var engaged := Callable(self, "_aoi_engaged")
+	for pid in pos:
+		if not all and not _aoi_dirty.has(pid):
+			continue
+		var p: Vector3 = pos[pid]
+		if not p.is_finite():
+			continue   # ainda sem posição: fica para o primeiro estado (que marca _aoi_dirty)
+		var ch := aoi.refresh(pid, p, engaged)
+		for id in ch.entered:
+			if not _send_spawned(pid, enemies.get(id)):
+				aoi.set_of(pid).erase(id)   # não deu para mandar: não fica no conjunto (o cliente não o tem)
+		if not ch.left.is_empty():
+			_send_unseen(pid, PackedInt32Array(ch.left))
+		if aoi_debug and not (ch.entered.is_empty() and ch.left.is_empty()):
+			print("[aoi] peer %d em %s (%s): +%d -%d, conjunto %d%s" % [pid, str(p.snapped(Vector3.ONE)),
+				"ciclo" if all else "salto", ch.entered.size(), ch.left.size(), aoi.set_of(pid).size(),
+				"" if ch.left.size() > 8 else " saíram %s" % str(ch.left.map(func(id: int) -> String:
+					var q := aoi.grid.pos_of(id)
+					return "%d@%.0fm" % [id, sqrt(InterestGrid.flat_dist2(q, p))] if q.is_finite() else "%d@?" % id))])
+	_aoi_dirty.clear()
+	var n_synth := 0
+	if all and _aoi_synth != null:
+		var obs: Dictionary = metrics.synth_observers()
+		n_synth = obs.size()
+		for pid in obs:
+			var ch := _aoi_synth.refresh(pid, obs[pid], engaged)
+			metrics.virtual_sent("enemy_spawned", ch.entered.size(), 60)
+			if not ch.left.is_empty():
+				metrics.virtual_sent("enemy_unseen", 1, 8 + 4 * ch.left.size())
+	if metrics:
+		metrics.aoi_refreshed(all, pos.size() + n_synth, Time.get_ticks_usec() - t0)
+
+
+## O monstro está em combate com o jogador `pid`: ele acertou o monstro (`contributors`, zera quando o monstro
+## volta a ficar com a vida cheia), o monstro persegue, ataca ou cava atrás da réplica dele, ou é da Horda dele.
+func _aoi_engaged(net_id: int, pid: int) -> bool:
+	var e: Enemy = enemies.get(net_id)
+	if e == null or not is_instance_valid(e) or e.dead:
+		return false
+	if e.contributors.has(pid):
+		return true
+	if e.horde and horde_run != null and is_instance_valid(horde_run) and horde_run.team.has(pid):
+		return true
+	var t = e._tgt
+	return t != null and is_instance_valid(t) and t.peer_id == pid and e.state in ["chase", "attack", "burrow"]
+
+
+## false = monstro inválido ou morto (nada mandado).
+func _send_spawned(pid: int, e: Enemy) -> bool:
+	if e == null or not is_instance_valid(e) or e.dead:
+		return false
+	_enemy_spawned.rpc_id(pid, e.net_id, e.kind, e.global_position, e.model.rotation.y, e.max_hp, e.hp, _enemy_flags(e), e.level,
+		e.area)
+	if metrics:
+		metrics.sent_args("enemy_spawned", [pid], [e.net_id, e.kind, e.global_position, 0.0, e.max_hp, e.hp, 0, e.level, e.area])
+	return true
+
+
+func _send_unseen(pid: int, ids: PackedInt32Array) -> void:
+	if pid <= 0:
+		return
+	_enemy_unseen.rpc_id(pid, ids)
+	if metrics:
+		metrics.sent_args("enemy_unseen", [pid], [ids])
+
+
+## Snapshot por jogador: só as linhas dos monstros do conjunto dele. Cada linha é montada uma vez por envio,
+## mesmo que vários jogadores tenham o monstro; quem tem o conjunto vazio não recebe pacote.
+func _send_enemy_snapshot_aoi() -> void:
+	var t0 := Time.get_ticks_usec() if metrics else 0
+	var rows := {}   # net_id -> PackedFloat32Array (vazio = morto ou fora da árvore)
+	var per_peer := {}
+	var sent := false
+	for pid in _ready_peers():
+		var snap := _aoi_snapshot_for(aoi.set_of(pid), rows)
+		per_peer[pid] = snap.size() / SNAP_STRIDE
+		if snap.is_empty():
+			continue
+		sent = true
+		_enemy_snapshot.rpc_id(pid, snap)
+		if metrics:
+			metrics.sent("enemy_snapshot", [pid], 8 + snap.size() * 4)
+	if _aoi_synth != null:
+		var obs: Dictionary = metrics.synth_observers()
+		for pid in obs:
+			var snap := _aoi_snapshot_for(_aoi_synth.set_of(pid), rows)
+			if not snap.is_empty():
+				metrics.virtual_sent("enemy_snapshot", 1, 8 + snap.size() * 4)
+			metrics.virtual_rows(snap.size() / SNAP_STRIDE)
+	if sent:
+		_snapshots_sent += 1
+	if metrics:
+		metrics.aoi_snapshot(per_peer, rows.size(), Time.get_ticks_usec() - t0)
+
+
+func _aoi_snapshot_for(ids: Dictionary, rows: Dictionary) -> PackedFloat32Array:
+	var snap := PackedFloat32Array()
+	for id in ids:
+		var r = rows.get(id)
+		if r == null:
+			var e: Enemy = enemies.get(id)
+			r = PackedFloat32Array(_snapshot_row(id, e)) if e != null and is_instance_valid(e) and not e.dead \
+				else PackedFloat32Array()
+			rows[id] = r
+		snap.append_array(r)
+	return snap
 
 
 ## Círculo da Provocação Sombria pedido por um cliente (Enemy.apply_taunt numa réplica): quem provoca é a réplica
@@ -801,8 +1086,11 @@ func _taunt_enemy(net_id: int, hold: float, secs: float) -> void:
 ## acerto de cliente e pelos pulsos de status (StatusEffects), que rodam aqui.
 func server_show_hit(e: Enemy, amount: float, mix, crit := false) -> void:
 	var em := e.element_mult(mix)
-	for pid in _enemy_peers(e):
+	var to := _enemy_peers(e)
+	for pid in to:
 		_enemy_hit_fx.rpc_id(pid, e.net_id, e.incoming(amount) * em, crit, em)
+	if metrics:
+		metrics.sent_args("enemy_hit_fx", to, [e.net_id, amount, crit, em])
 
 
 ## Status elemental pedido por um cliente (Enemy.apply_status): mesmas conferências de um acerto (zona e
@@ -983,10 +1271,22 @@ func _player_state(pos: Vector3, yaw: float, vel: Vector3, flags: int, combo: in
 	if not is_server() or not players.has(id) or not players[id].ready:
 		return
 	var zone := zone_of(id)
+	if aoi != null:
+		# primeiro estado no mundo ou salto (teleporte, carruagem, porta de dungeon): o conjunto de monstros é
+		# refeito já, sem esperar o próximo ciclo da área de interesse
+		var before: Vector3 = last_pos.get(id, Vector3.INF)
+		if not before.is_finite() or InterestGrid.flat_dist2(before, pos) > aoi_jump * aoi_jump:
+			_aoi_dirty[id] = true
 	_apply_remote_state(id, pos, yaw, vel, flags, combo, attack_t)
+	var to: Array = []
 	for pid in zone_peers(zone):
 		if pid != id:
 			_player_state_relay.rpc_id(pid, id, pos, yaw, vel, flags, combo, attack_t)
+			if metrics:
+				to.append(pid)
+	if metrics:
+		metrics.received("player_state")
+		metrics.sent_args("player_state_relay", to, [id, pos, yaw, vel, flags, combo, attack_t])
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -1000,9 +1300,14 @@ func _player_look(look: Dictionary) -> void:
 
 func _relay_look(id: int) -> void:
 	_apply_remote_look(id)
+	var to: Array = []
 	for pid in _all_peers():
 		if pid != id:
 			_player_look_relay.rpc_id(pid, id, players[id].look)
+			if metrics:
+				to.append(pid)
+	if metrics:
+		metrics.sent_args("player_look_relay", to, [id, players[id].look])
 
 
 ## Servidor: o equipamento ou o encanto do peer mudou (encantou, equipou ou desequipou): refaz o
@@ -1123,9 +1428,15 @@ func _player_event(kind: String, a: Vector3, b: Vector3) -> void:
 		var srp: Player = remote_players.get(id)
 		if srp and is_instance_valid(srp):
 			srp.play_remote_event(kind, a, b)
+	var to: Array = []
 	for pid in zone_peers(zone_of(id)):
 		if pid != id:
 			_player_event_relay.rpc_id(pid, id, kind, a, b)
+			if metrics:
+				to.append(pid)
+	if metrics:
+		metrics.received("player_event")
+		metrics.sent_args("player_event_relay", to, [id, kind, a, b])
 
 
 # ================================================================ cliente
@@ -1545,6 +1856,17 @@ func _enemy_gone(net_id: int) -> void:
 		e.queue_free()
 
 
+## Área de interesse: estes monstros saíram do conjunto deste jogador (longe, teleporte). Não morreram: a réplica
+## só é apagada, sem efeito. Se voltarem para perto, o servidor manda o _enemy_spawned de novo (mesmo net_id).
+@rpc("authority", "call_remote", "reliable")
+func _enemy_unseen(ids: PackedInt32Array) -> void:
+	for net_id in ids:
+		var e: Enemy = enemies.get(net_id)
+		enemies.erase(net_id)
+		if e and is_instance_valid(e):
+			e.queue_free()
+
+
 @rpc("authority", "call_remote", "reliable")
 func _enemy_died(net_id: int) -> void:
 	var e: Enemy = enemies.get(net_id)
@@ -1922,9 +2244,14 @@ func _chat_send(text: String) -> void:
 	var from: String = players[id].name
 	print("[chat] %s: %s" % [from, t])
 	# o chat é do servidor inteiro
+	var to: Array = []
 	for pid in _all_peers():
 		if players[pid].ready:
 			_chat_msg.rpc_id(pid, from, t)
+			if metrics:
+				to.append(pid)
+	if metrics:
+		metrics.sent_args("chat_msg", to, [from, t])
 
 
 ## Servidor: anti-spam do chat (vale também para os sussurros do Social). false = avisou o peer e recusou.

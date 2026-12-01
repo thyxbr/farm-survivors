@@ -1,0 +1,47 @@
+[gd_resource type="Terrain3DAssets" format=3]
+
+[ext_resource type="Texture2D" path="res://assets/env_v2/terrain/rock023_alb_ht.png" id="1_ulsvu"]
+[ext_resource type="Texture2D" path="res://assets/env_v2/terrain/rock023_nrm_rgh.png" id="2_gika2"]
+[ext_resource type="Texture2D" path="res://assets/env_v2/terrain/ground037_alb_ht.png" id="3_eimbc"]
+[ext_resource type="Texture2D" path="res://assets/env_v2/terrain/ground037_nrm_rgh.png" id="4_8uudq"]
+[ext_resource type="Texture2D" path="res://scenes/continente/terrain/textures/terra_alb_ht.png" id="5_7pues"]
+[ext_resource type="Texture2D" path="res://scenes/continente/terrain/textures/gelo_alb_ht.png" id="6_nabs2"]
+
+[sub_resource type="Terrain3DTextureAsset" id="Terrain3DTextureAsset_375i8"]
+name = "Rocha"
+albedo_color = Color(0.86, 0.83, 0.92, 1)
+albedo_texture = ExtResource("1_ulsvu")
+normal_texture = ExtResource("2_gika2")
+uv_scale = 0.07
+detiling_rotation = 0.2
+
+[sub_resource type="Terrain3DTextureAsset" id="Terrain3DTextureAsset_opwjc"]
+name = "Relva"
+id = 1
+albedo_color = Color(0.7, 0.9, 0.5, 1)
+albedo_texture = ExtResource("3_eimbc")
+normal_texture = ExtResource("4_8uudq")
+normal_depth = 0.6
+uv_scale = 0.14
+detiling_rotation = 0.3
+
+[sub_resource type="Terrain3DTextureAsset" id="Terrain3DTextureAsset_fjaup"]
+name = "Terra"
+id = 2
+albedo_texture = ExtResource("5_7pues")
+normal_texture = ExtResource("4_8uudq")
+normal_depth = 0.45
+uv_scale = 0.18
+detiling_rotation = 0.4
+
+[sub_resource type="Terrain3DTextureAsset" id="Terrain3DTextureAsset_1b7jm"]
+name = "Gelo"
+id = 3
+albedo_texture = ExtResource("6_nabs2")
+normal_texture = ExtResource("4_8uudq")
+normal_depth = 0.3
+uv_scale = 0.16
+detiling_rotation = 0.4
+
+[resource]
+texture_list = Array[Terrain3DTextureAsset]([SubResource("Terrain3DTextureAsset_375i8"), SubResource("Terrain3DTextureAsset_opwjc"), SubResource("Terrain3DTextureAsset_fjaup"), SubResource("Terrain3DTextureAsset_1b7jm")])
