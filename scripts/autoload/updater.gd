@@ -30,6 +30,8 @@ const INSTALLER := preload("res://scripts/autoload/update_installer.gd")
 
 const REPO := "thyxbr/farm-survivors"
 const MANIFEST_URL := "https://github.com/" + REPO + "/releases/latest/download/latest.json"
+## Com o manifesto oficial, o pacote só pode vir das releases deste repositório.
+const PACKAGE_URL_PREFIX := "https://github.com/" + REPO + "/releases/download/"
 const RELEASES_PAGE := "https://github.com/" + REPO + "/releases/latest"
 const CHECK_TIMEOUT := 15.0
 ## De quanto em quanto tempo procura de novo com o jogo aberto.
@@ -50,6 +52,10 @@ var repair_needed := false
 ## "blocked" (precisa reinstalar à mão). Enquanto não for "", nada é procurado nem instalado, e o
 ## painel de atualização mostra o problema com o que fazer.
 var recovery_issue := ""
+## Bibliotecas que este build espera (ex.: a DLL do Terrain3D) e não estão "ok":
+## [{"name", "state": "missing"/"hash_mismatch"/"load_failed", "label"}] (update_installer.diagnose_libs).
+## Sem a biblioteca o jogo segue com o visual antigo; isto só informa o jogador.
+var lib_issues: Array = []
 
 const INCOMPLETE_MSG := "A atualização anterior ainda não terminou (%s). Feche as outras cópias do jogo e clique em \"Tentar de novo\"."
 const BLOCKED_MSG := "O auto update está bloqueado: a atualização anterior não pôde ser concluída com segurança (%s). Para resolver: feche o jogo, baixe a versão mais recente pela página de download, extraia todos os arquivos do zip nesta pasta substituindo os existentes, abra o jogo e clique em \"Já reinstalei\". Seus personagens e configurações não são afetados; nenhum arquivo foi apagado."
@@ -76,8 +82,11 @@ func _ready() -> void:
 		elif a.begins_with("--update-interval="):
 			_interval = maxf(a.substr(18).to_float(), 5.0)
 	state_changed.connect(_on_state_for_toast)
+	if "--boot-check" in OS.get_cmdline_user_args():
+		_print_boot_check()
 	if not is_supported():
 		return
+	_diagnose_libs()
 	state = State.IDLE
 	if _recover_on_start():
 		# este processo está fechando (o quit só vale no fim do quadro, e o menu ainda abre e chama
@@ -152,15 +161,23 @@ func _on_manifest(result: int, code: int, _headers: PackedStringArray, body: Pac
 	var m := INSTALLER.parse_manifest(JSON.parse_string(body.get_string_from_utf8()),
 		OS.get_executable_path().get_file())
 	if not m.ok:
+		if m.get("manual", false):
+			manual_only = true   # formato que este exe não conhece: só o download manual
+			latest_version = str(m.get("version", ""))   # o painel aparece se for versão nova
 		_fail(m.error)
+		return
+	if _manifest_url == MANIFEST_URL and not str(m.url).begins_with(PACKAGE_URL_PREFIX):
+		_fail("O manifesto de atualização aponta para um endereço fora das releases do jogo.")
 		return
 	_manifest = m
 	latest_version = m.version
 	repair_needed = false
 	_repair_files = []
 	if compare_versions(latest_version, current_version()) == 0:
-		_repair_files = INSTALLER.files_needing_repair(OS.get_executable_path().get_base_dir(), m)
+		var dir := OS.get_executable_path().get_base_dir()
+		_repair_files = INSTALLER.files_needing_repair(dir, m)
 		repair_needed = not _repair_files.is_empty()
+		_diagnose_libs(m)   # agora com o hash publicado desta versão
 	if has_update():
 		if repair_needed:
 			print("[update] faltam arquivos da versão %s: %s" % [latest_version, ", ".join(_repair_files)])
@@ -211,6 +228,8 @@ func install() -> void:
 	_set_state(State.DOWNLOADING)
 	_new_http()
 	_http.download_file = _zip_path
+	# vai direto para o disco e para no tamanho do manifesto (que já tem limite em update_installer)
+	_http.body_size_limit = int(_manifest.size)
 	_http.request_completed.connect(_on_downloaded, CONNECT_ONE_SHOT)
 	var err := _http.request(str(_manifest.url))
 	if err != OK:
@@ -290,6 +309,53 @@ func _relaunch() -> bool:
 
 func open_releases_page() -> void:
 	OS.shell_open(RELEASES_PAGE)
+
+
+# ---------------------------------------------------------------- bibliotecas (DLL do Terrain3D)
+
+static func _has_res(path: String) -> bool:
+	return FileAccess.file_exists(path)
+
+
+static func _ext_loaded(path: String) -> bool:
+	return GDExtensionManager.is_extension_loaded(path)
+
+
+## Confere as bibliotecas que este build espera. `m`: manifesto da MESMA versão (com o hash publicado),
+## ou {} (sem hash: nunca conclui "hash errado").
+func _diagnose_libs(m: Dictionary = {}) -> void:
+	var dir := OS.get_executable_path().get_base_dir()
+	var all := INSTALLER.diagnose_libs(dir, INSTALLER.expected_libs(_has_res), _ext_loaded, m)
+	lib_issues = all.filter(func(e: Dictionary) -> bool: return e.state != "ok")
+	for e in all:
+		print("[update] biblioteca %s: %s" % [e.name, e.state])
+
+
+## Texto para o jogador sobre as bibliotecas que faltam ou não carregaram ("" se está tudo certo).
+## Diz só o que se sabe: ausente, diferente da publicada, ou "não foi carregada" (causa desconhecida).
+func lib_notice() -> String:
+	var lines: Array = []
+	for e in lib_issues:
+		match str(e.state):
+			"missing":
+				lines.append("A biblioteca %s (%s) não está na pasta do jogo." % [e.label, e.name])
+			"hash_mismatch":
+				lines.append("A biblioteca %s (%s) está diferente da versão publicada." % [e.label, e.name])
+			_:
+				lines.append("A biblioteca %s (%s) está na pasta do jogo, mas não foi carregada; a causa não pôde ser identificada." % [e.label, e.name])
+	if lines.is_empty():
+		return ""
+	return "%s O jogo continua funcionando com o visual simplificado. Se continuar assim, reinstale o jogo pela página de download." % " ".join(lines)
+
+
+## `--boot-check` (CI, exe sem tela): diz quais bibliotecas este build espera e se carregaram.
+func _print_boot_check() -> void:
+	var dir := OS.get_executable_path().get_base_dir()
+	var expected := INSTALLER.expected_libs(_has_res)
+	print("[boot-check] bibliotecas esperadas: %s" % (", ".join(expected) if not expected.is_empty() else "nenhuma"))
+	for e in INSTALLER.diagnose_libs(dir, expected, _ext_loaded):
+		print("[boot-check] biblioteca %s: %s" % [e.name, e.state])
+	print("[boot-check] fim")
 
 
 ## Termina (ou desfaz) uma atualização que morreu no meio e apaga as sobras. Retorna true se o jogo

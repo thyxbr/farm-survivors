@@ -41,13 +41,54 @@ extends RefCounted
 ## Depois de reinstalar, quarantine_journal() renomeia o diário para `.quarentena-<data>` (preservado,
 ## e os `.new`/`.old` também ficam), liberando o auto update.
 
+##
+## Formato (campo "format"): ausente = 1 (só sem "files"); com "files" tem de ser exatamente 2. Qualquer
+## outro valor é recusado com `manual: true` (o jogador baixa à mão): um formato que este exe não conhece
+## não é adivinhado.
+##
+## Confiança: o manifesto e o zip vêm do GitHub Releases por HTTPS e são gerados pelo CI (deploy.yml) a
+## partir do main; NÃO são assinados. O SHA-256 garante que o zip é o que o manifesto descreve, não que o
+## manifesto é legítimo: quem conseguir publicar uma release (token do repositório, CI comprometido) controla
+## os dois. A allowlist abaixo só limita O QUE pode ser gravado ao lado do exe (nomes fixos, nunca uma DLL
+## qualquer como version.dll, que o Windows carregaria por ordem de busca) e QUANTO; ela não prova que o
+## conteúdo é autêntico. Autenticidade do conteúdo é a Etapa 3 (assinatura do exe e da DLL).
+##
+## Limites de tamanho, medidos em 01/12/2026 com margem de 1,5x (arredondado):
+## - exe: 0.134.0 publicado tem 442.976.168 B; o export com o Terrain3D e os dados do Vale (validação I4,
+##   30/11/2026) tem 482.631.672 B. Limite 720 MiB (755 MB, 1,56x o maior). O stage() lê o arquivo inteiro
+##   do zip para a memória (o ZIPReader do Godot não lê em partes): o pico de memória da instalação é
+##   ~ o tamanho do exe, por isso o limite não pode crescer à toa.
+## - DLL do Terrain3D 1.1.0 (release x86_64): 3.878.912 B; a de debug tem 4.594.176 B. Limite 16 MiB.
+## - zip: no máximo a soma dos arquivos (zip sem compressão) mais 1 MiB de cabeçalhos; o 0.134.0 tem
+##   367.319.530 B. O download vai direto para o disco (HTTPRequest.download_file) e é cortado no tamanho
+##   do manifesto (body_size_limit).
+## O CI (tools/release/verify_package.gd) usa estas mesmas constantes e recusa publicar acima delas: um jogo
+## que crescer além do limite para no CI, não no jogador. Aumentar um limite exige antes uma release cujo
+## exe já aceite o limite novo (como um formato novo).
+
 const JOURNAL := "EcosDeValdoria-update.json"
 const ZIP_NAME := "EcosDeValdoria-update.zip"
 const LOCK_DIR := "EcosDeValdoria-update.lock"
 const LOCK_OWNER := "owner.json"
-## Só estes tipos de arquivo podem ser instalados ao lado do exe.
-const ALLOWED_EXT := ["exe", "dll"]
-const MAX_FILES := 16
+const MIB := 1024 * 1024
+const EXE_MAX := 720 * MIB
+const ZIP_OVERHEAD := 1 * MIB
+## As ÚNICAS bibliotecas que podem ser instaladas ao lado do exe (nomes em minúsculas). "extension": o
+## .gdextension que carrega a biblioteca (o build só a espera se esse arquivo estiver no pacote do jogo);
+## "source": a cópia do repositório que o CI compara com a exportada; "label": nome para o jogador.
+const ALLOWED_LIBS := {
+	"libterrain.windows.release.x86_64.dll": {
+		"max_size": 16 * MIB,
+		"extension": "res://addons/terrain_3d/terrain.gdextension",
+		"source": "res://addons/terrain_3d/bin/libterrain.windows.release.x86_64.dll",
+		"label": "do terreno (Terrain3D)",
+	},
+}
+const FORMAT_MAX := 2
+## exe + cada biblioteca da allowlist
+const MAX_FILES := 1 + 1   # atualize junto com ALLOWED_LIBS
+const RESERVED_NAMES := ["con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7",
+	"com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9"]
 ## Renomear pode falhar por um instante (antivírus lendo o arquivo novo): tenta de novo.
 const RENAME_TRIES := 5
 const RENAME_DELAY_MS := 150
@@ -59,16 +100,64 @@ const INCOMPLETE := "A atualização ficou incompleta; ela será terminada na pr
 
 # ---------------------------------------------------------------- manifesto
 
-## Nome simples de arquivo, sem pasta, sem "..", com extensão permitida.
+## Nome simples de arquivo, sem pasta, sem "..", sem nome reservado do Windows: um .exe qualquer (o exe do
+## jogo pode ter sido renomeado) ou uma biblioteca da allowlist. Nada mais pode ir ao lado do exe.
 static func valid_name(n: String) -> bool:
-	if n.is_empty() or n.length() > 128 or n != n.strip_edges():
+	if n.is_empty() or n.length() > 128 or n != n.strip_edges() or n.ends_with("."):
 		return false
 	if n.begins_with(".") or n.contains("/") or n.contains("\\") or n.contains(":") or n.contains(".."):
 		return false
 	for c in n:
-		if c.unicode_at(0) < 32 or c in ["<", ">", "\"", "|", "?", "*"]:
+		if c.unicode_at(0) < 32 or c.unicode_at(0) == 127 or c in ["<", ">", "\"", "|", "?", "*"]:
 			return false
-	return n.get_extension().to_lower() in ALLOWED_EXT
+	if n.get_slice(".", 0).strip_edges().to_lower() in RESERVED_NAMES:
+		return false
+	var ext := n.get_extension().to_lower()
+	if ext == "exe":
+		return n.get_basename() != ""
+	return ext == "dll" and ALLOWED_LIBS.has(n.to_lower())
+
+
+static func is_exe_name(n: String) -> bool:
+	return n.get_extension().to_lower() == "exe"
+
+
+## Maior tamanho aceito para um arquivo da lista (pelo nome no zip).
+static func max_size_for(n: String) -> int:
+	if is_exe_name(n):
+		return EXE_MAX
+	return int(ALLOWED_LIBS.get(n.to_lower(), {}).get("max_size", 0))
+
+
+## Maior zip aceito: todos os arquivos no limite, sem compressão, mais os cabeçalhos.
+static func zip_max() -> int:
+	var total := EXE_MAX + ZIP_OVERHEAD
+	for k in ALLOWED_LIBS:
+		total += int(ALLOWED_LIBS[k].max_size)
+	return total
+
+
+## Número inteiro do JSON (o parser devolve float): -1 se não for um inteiro >= 0.
+static func _json_int(v: Variant) -> int:
+	if not (v is int or v is float):
+		return -1
+	var f := float(v)
+	if f < 0.0 or f != floorf(f) or f > 9.0e15:
+		return -1
+	return int(f)
+
+
+## "1.2.3" (1 a 4 partes numéricas).
+static func _valid_version(v: Variant) -> bool:
+	if not v is String:
+		return false
+	var parts: PackedStringArray = (v as String).split(".")
+	if parts.size() < 1 or parts.size() > 4:
+		return false
+	for p in parts:
+		if p.is_empty() or p.length() > 6 or not p.is_valid_int() or p.begins_with("-") or p.begins_with("+"):
+			return false
+	return true
 
 
 static func _valid_sha(s: String) -> bool:
@@ -86,18 +175,37 @@ static func _valid_sha(s: String) -> bool:
 static func parse_manifest(data: Variant, running_exe: String) -> Dictionary:
 	if not (data is Dictionary and data.has("version") and data.has("url") and data.has("sha256")):
 		return {"ok": false, "error": "O manifesto de atualização veio em um formato inesperado."}
-	if not valid_name(running_exe) or running_exe.get_extension().to_lower() != "exe":
+	if not valid_name(running_exe) or not is_exe_name(running_exe):
 		return {"ok": false, "error": "O nome do executável do jogo (%s) não permite atualizar sozinho." % running_exe}
+	# formato: ausente = 1; com "files" tem de ser exatamente 2; outro valor não é adivinhado
+	var fmt := 1
+	if data.has("format"):
+		fmt = _json_int(data.format)
+		if fmt < 1:
+			return {"ok": false, "error": "O manifesto de atualização tem um formato inválido."}
+	if fmt > FORMAT_MAX:
+		# a versão (se válida) vai junto: o painel mostra que há versão nova e oferece a página de download
+		return {"ok": false, "manual": true, "version": str(data.version) if _valid_version(data.version) else "",
+			"error": "Esta versão do jogo não sabe instalar a atualização publicada (formato %d). Baixe a versão nova pela página de download." % fmt}
+	if data.has("files") != (fmt == 2):
+		return {"ok": false, "error": "O manifesto de atualização tem um formato inválido (\"format\" e \"files\" não combinam)."}
+	if not _valid_version(data.version):
+		return {"ok": false, "error": "O manifesto de atualização tem uma versão inválida."}
+	if not (data.url is String) or (data.url as String).is_empty() or (data.url as String).length() > 1024:
+		return {"ok": false, "error": "O manifesto de atualização tem um endereço inválido."}
+	var zip_size := _json_int(data.get("size", -1))
+	if zip_size <= 0 or zip_size > zip_max():
+		return {"ok": false, "error": "O manifesto de atualização tem um tamanho de pacote inválido."}
 	var exe := str(data.get("exe", running_exe))
-	if not valid_name(exe) or exe.get_extension().to_lower() != "exe":
+	if not valid_name(exe) or not is_exe_name(exe):
 		return {"ok": false, "error": "O manifesto de atualização tem um nome de executável inválido."}
 	var out := {"ok": true, "version": str(data.version), "url": str(data.url),
-		"sha256": str(data.sha256).to_lower(), "size": int(data.get("size", 0)), "exe": exe,
+		"sha256": str(data.sha256).to_lower(), "size": zip_size, "exe": exe,
 		"install_exe": running_exe, "format": 1,
 		"files": [{"name": exe, "target": running_exe, "size": -1, "sha256": ""}]}
 	if not _valid_sha(out.sha256):
 		return {"ok": false, "error": "O manifesto de atualização tem um hash inválido."}
-	if not data.has("files"):
+	if fmt == 1:
 		return out
 	var list = data.files
 	if not (list is Array) or list.is_empty() or list.size() > MAX_FILES:
@@ -106,17 +214,23 @@ static func parse_manifest(data: Variant, running_exe: String) -> Dictionary:
 	var seen := {}
 	var targets := {}
 	var has_exe := false
+	var total := 0
 	for e in list:
 		if not (e is Dictionary and e.has("name") and e.has("size") and e.has("sha256")):
 			return {"ok": false, "error": "O manifesto de atualização tem um arquivo sem nome, tamanho ou hash."}
-		var n := str(e.name)
+		if not (e.name is String and e.sha256 is String):
+			return {"ok": false, "error": "O manifesto de atualização tem um arquivo com nome ou hash inválido."}
+		var n: String = e.name
 		var key := n.to_lower()
 		if not valid_name(n) or seen.has(key):
 			return {"ok": false, "error": "O manifesto de atualização tem um nome de arquivo inválido: %s" % n}
-		var size_v = e["size"]
-		if not (size_v is int or size_v is float) or int(size_v) < 0 or float(size_v) != floorf(float(size_v)):
+		if is_exe_name(n) and key != exe.to_lower():
+			return {"ok": false, "error": "O manifesto de atualização tem um executável a mais: %s" % n}
+		var fsize := _json_int(e["size"])
+		if fsize <= 0 or fsize > max_size_for(n):
 			return {"ok": false, "error": "O manifesto de atualização tem um tamanho inválido: %s" % n}
-		var sha := str(e.sha256).to_lower()
+		total += fsize
+		var sha: String = (e.sha256 as String).to_lower()
 		if not _valid_sha(sha):
 			return {"ok": false, "error": "O manifesto de atualização tem um hash inválido: %s" % n}
 		seen[key] = true
@@ -128,9 +242,12 @@ static func parse_manifest(data: Variant, running_exe: String) -> Dictionary:
 		if targets.has(target.to_lower()):
 			return {"ok": false, "error": "O manifesto de atualização instalaria dois arquivos em %s." % target}
 		targets[target.to_lower()] = true
-		files.append({"name": n, "target": target, "size": int(size_v), "sha256": sha})
+		files.append({"name": n, "target": target, "size": fsize, "sha256": sha})
 	if not has_exe:
 		return {"ok": false, "error": "O manifesto de atualização não lista o executável do jogo."}
+	# o zip não pode ser maior que os arquivos guardados sem compressão mais os cabeçalhos
+	if zip_size > total + ZIP_OVERHEAD:
+		return {"ok": false, "error": "O manifesto de atualização tem um tamanho de pacote incoerente."}
 	out.files = files
 	out.format = 2
 	return out
@@ -150,6 +267,51 @@ static func files_needing_repair(dir: String, m: Dictionary) -> Array:
 			continue
 		if not _matches(dir.path_join(f.target), f):
 			out.append(f.name)
+	return out
+
+
+## Bibliotecas da allowlist que ESTE build espera: as que têm o .gdextension dentro do pacote do jogo.
+## `has_res`: Callable(caminho res://) -> bool (nos testes, um falso).
+static func expected_libs(has_res: Callable) -> Array:
+	var out: Array = []
+	for k in ALLOWED_LIBS:
+		if has_res.call(str(ALLOWED_LIBS[k].extension)):
+			out.append(k)
+	return out
+
+
+## Situação de cada biblioteca esperada, sem adivinhar a causa. Para cada nome de `expected`:
+## - "ok": a extensão carregou (e, se `m` traz o hash desta versão, o arquivo confere);
+## - "missing": não carregou e o arquivo não está na pasta;
+## - "hash_mismatch": o arquivo está na pasta mas difere do publicado para ESTA versão (`m` = manifesto
+##   da mesma versão do jogo, ou {} quando não se sabe: aí nunca se conclui hash errado);
+## - "load_failed": o arquivo está na pasta (e confere, ou não há como conferir), mas a extensão não
+##   carregou. A causa não é conhecida (antivírus, política do Windows, arquivo ilegível...): não é dita.
+## `loaded`: Callable(caminho do .gdextension) -> bool. Retorna [{"name", "state", "label"}].
+static func diagnose_libs(dir: String, expected: Array, loaded: Callable, m: Dictionary = {}) -> Array:
+	var known := {}
+	if int(m.get("format", 1)) >= 2:
+		for f in m.get("files", []):
+			known[str(f.name).to_lower()] = f
+	var out: Array = []
+	for n in expected:
+		var key := str(n).to_lower()
+		var info: Dictionary = ALLOWED_LIBS.get(key, {})
+		var path := dir.path_join(str(n))
+		var state := "ok"
+		var is_loaded := bool(loaded.call(str(info.get("extension", ""))))
+		var exists := FileAccess.file_exists(path)
+		# arquivo que existe mas não abre: não dá para conferir o hash (fica "load_failed", sem causa)
+		var readable := exists and _size_of(path) >= 0
+		if known.has(key) and readable and not _matches(path, known[key]):
+			state = "hash_mismatch"
+		elif is_loaded:
+			state = "ok"
+		elif not exists:
+			state = "missing"
+		else:
+			state = "load_failed"
+		out.append({"name": str(n), "state": state, "label": str(info.get("label", ""))})
 	return out
 
 
@@ -248,6 +410,9 @@ static func _rm_lock_dir(d: String) -> void:
 ## `only`: se não vazio, só estes "name" (reparo). Retorna {"ok", "error", "staged": [{"name" (alvo no
 ## disco), "size", "sha256"}]}.
 static func stage(dir: String, zip_path: String, m: Dictionary, only: Array = [], fault := Callable()) -> Dictionary:
+	# o tamanho primeiro (barato), depois o hash: o pacote é exatamente o que o manifesto descreve
+	if _size_of(zip_path) != int(m.get("size", -1)):
+		return {"ok": false, "error": "O arquivo baixado veio com tamanho errado. Tente de novo.", "staged": []}
 	if FileAccess.get_sha256(zip_path).to_lower() != str(m.sha256):
 		return {"ok": false, "error": "O arquivo baixado está corrompido (hash não confere). Tente de novo.", "staged": []}
 	var zip := ZIPReader.new()
@@ -263,13 +428,18 @@ static func stage(dir: String, zip_path: String, m: Dictionary, only: Array = []
 		if _matches(target, f):
 			continue   # já está igual no disco (ex.: a DLL não mudou nesta versão)
 		var is_exe := str(f.name).to_lower() == str(m.exe).to_lower()
-		var inner := _find_entry(entries, f.name, is_exe and int(m.format) < 2)
+		var inner := _find_entry(entries, f.name, int(m.format) < 2, is_exe)
 		if inner == "":
-			err_msg = "O zip da atualização não tem o arquivo %s." % f.name
+			err_msg = "O zip da atualização não tem o arquivo %s (ou o tem mais de uma vez)." % f.name
 			break
+		# só arquivos da lista são lidos do zip; o resto do zip nunca é extraído. O arquivo inteiro vai para
+		# a memória (pico ~ tamanho do maior arquivo, limitado por max_size_for)
 		var bytes := zip.read_file(inner)
 		if bytes.is_empty():
 			err_msg = "O arquivo %s dentro do zip está vazio." % f.name
+			break
+		if bytes.size() > max_size_for(str(f.name)):
+			err_msg = "O arquivo %s da atualização é maior que o permitido." % f.name
 			break
 		if int(f["size"]) >= 0 and bytes.size() != int(f["size"]):
 			err_msg = "O arquivo %s da atualização veio com tamanho errado. Tente de novo." % f.name
@@ -309,16 +479,25 @@ static func stage(dir: String, zip_path: String, m: Dictionary, only: Array = []
 	return {"ok": true, "error": "", "staged": staged}
 
 
-## Acha o arquivo no zip: na raiz, depois numa subpasta. `any_exe` (só formato 1, igual ao updater
-## antigo): se não achar pelo nome, aceita o primeiro .exe que não seja o .console.exe.
-static func _find_entry(entries: PackedStringArray, file_name: String, any_exe: bool) -> String:
+## Acha o arquivo no zip. Formato 2: só na raiz, com o nome exato (sem diferenciar maiúsculas), e uma
+## única vez (dois candidatos = pacote ambíguo, recusado). Formato 1 (igual ao updater antigo): na raiz,
+## depois numa subpasta e, para o exe, o primeiro .exe que não seja o .console.exe.
+static func _find_entry(entries: PackedStringArray, file_name: String, legacy: bool, is_exe := true) -> String:
+	if not legacy:
+		var found := ""
+		for p in entries:
+			if p.to_lower() == file_name.to_lower():
+				if found != "":
+					return ""
+				found = p
+		return found
 	for p in entries:
 		if p.to_lower() == file_name.to_lower():
 			return p
 	for p in entries:
 		if p.get_file().to_lower() == file_name.to_lower():
 			return p
-	if any_exe:
+	if is_exe:
 		for p in entries:
 			if p.to_lower().ends_with(".exe") and not p.to_lower().ends_with(".console.exe"):
 				return p

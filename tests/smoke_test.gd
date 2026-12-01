@@ -4983,6 +4983,22 @@ func _test_update() -> void:
 	Updater.recovery_issue = ""
 	Updater.error = ""
 	Updater._set_state(Updater.State.DISABLED)
+	# biblioteca esperada que não carregou (ex.: a DLL do Terrain3D): aviso neutro, sem culpar o Windows
+	check(Updater.lib_issues.is_empty() and Updater.lib_notice() == "", "fora do build exportado não há aviso de biblioteca")
+	Updater.lib_issues = [{"name": "libterrain.windows.release.x86_64.dll", "state": "load_failed", "label": "do terreno (Terrain3D)"}]
+	var lp: Control = preload("res://scripts/ui/update_panel.gd").new()
+	world.add_child(lp)
+	await wait(0.1)
+	check(lp.visible and lp._label.text.contains("não foi carregada") and lp._label.text.contains("visual simplificado")
+		and not lp._label.text.contains("bloque"), "painel avisa que a biblioteca não carregou, sem afirmar a causa")
+	check(lp._btn.visible and lp._btn.text == "Abrir página de download", "e oferece a página de download")
+	Updater.lib_issues = [{"name": "libterrain.windows.release.x86_64.dll", "state": "missing", "label": "do terreno (Terrain3D)"}]
+	lp._refresh(Updater.state)
+	check(lp._label.text.contains("não está na pasta"), "biblioteca ausente tem a mensagem própria")
+	Updater.lib_issues = []
+	lp._refresh(Updater.state)
+	check(not lp.visible, "sem problema de biblioteca o painel some")
+	lp.queue_free()
 	# recusa por versão: servidor antigo (deploy em andamento) x jogo desatualizado
 	var r := "Versão diferente do servidor (sua: %s, servidor: %s). Atualize o jogo."
 	check(Network.explain_rejection(r % ["0.5.3", "0.5.2"], "0.5.3").begins_with("O servidor ainda está na v0.5.2"),

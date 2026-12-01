@@ -56,12 +56,20 @@ func _on_reinstalled() -> void:
 
 func _refresh(s: int) -> void:
 	var S := Updater.State
-	visible = s in [S.AVAILABLE, S.DOWNLOADING, S.INSTALLING] \
+	var main := s in [S.AVAILABLE, S.DOWNLOADING, S.INSTALLING] \
 		or (s == S.FAILED and (Updater.has_update() or Updater.recovery_issue != ""))
+	# sem atualização a mostrar: avisa se uma biblioteca esperada (ex.: a do terreno) não carregou
+	var lib := "" if main else Updater.lib_notice()
+	visible = main or lib != ""
 	_bar.visible = s in [S.DOWNLOADING, S.INSTALLING]
-	_btn.visible = s in [S.AVAILABLE, S.FAILED]
+	_btn.visible = s in [S.AVAILABLE, S.FAILED] or lib != ""
 	_btn2.visible = s == S.FAILED and Updater.recovery_issue == "blocked"
 	_label.add_theme_color_override("font_color", UITheme.TEXT)
+	if lib != "":
+		_label.text = lib
+		_label.add_theme_color_override("font_color", Color(1, 0.85, 0.5))
+		_btn.text = "Abrir página de download"
+		return
 	match s:
 		S.AVAILABLE:
 			if Updater.repair_needed:

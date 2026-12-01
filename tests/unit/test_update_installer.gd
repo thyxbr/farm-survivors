@@ -59,6 +59,13 @@ func _read(path: String) -> PackedByteArray:
 	return FileAccess.get_file_as_bytes(path) if FileAccess.file_exists(path) else PackedByteArray()
 
 
+func _len(path: String) -> int:
+	var f := FileAccess.open(path, FileAccess.READ)
+	var n := f.get_length()
+	f.close()
+	return n
+
+
 ## Zip com {nome_no_zip: bytes}; devolve o caminho.
 func _zip(d: String, entries: Dictionary) -> String:
 	var p := d.path_join(INST.ZIP_NAME)
@@ -78,7 +85,7 @@ func _manifest_v2(zip_path: String, files: Dictionary, version := "0.135.0") -> 
 	for k in files:
 		list.append({"name": k, "size": files[k].size(), "sha256": _sha(files[k])})
 	return {"version": version, "url": "http://127.0.0.1/x.zip", "sha256": FileAccess.get_sha256(zip_path),
-		"size": 1, "exe": EXE, "format": 2, "files": list}
+		"size": _len(zip_path), "exe": EXE, "format": 2, "files": list}
 
 
 func _parsed(raw: Dictionary) -> Dictionary:
@@ -115,7 +122,7 @@ func test_manifest_v1_is_exe_only() -> void:
 	T.eq(m.files[0].name, EXE, "nome do exe do manifesto (no zip)")
 	T.eq(m.files[0].target, "Outro.exe", "instala no exe em uso")
 	T.eq(m.install_exe, "Outro.exe", "install_exe é o exe em uso")
-	var m2 := INST.parse_manifest({"version": "1", "url": "u", "sha256": "A".repeat(64)}, "Jogo.exe")
+	var m2 := INST.parse_manifest({"version": "1", "url": "u", "sha256": "A".repeat(64), "size": 5}, "Jogo.exe")
 	T.ok(m2.ok and m2.exe == "Jogo.exe", "sem 'exe' usa o nome do exe em uso")
 	T.eq(m2.sha256, "a".repeat(64), "hash em minúsculas")
 
@@ -131,7 +138,8 @@ func test_manifest_v2_valid() -> void:
 
 
 func test_manifest_rejects_bad_input() -> void:
-	var base := {"version": "1", "url": "u", "sha256": "b".repeat(64), "exe": EXE}
+	var base := {"version": "1", "url": "u", "sha256": "b".repeat(64), "size": 1, "exe": EXE}
+	T.ok(INST.parse_manifest(base, EXE).ok, "controle: a base (formato 1) é aceita")
 	T.ok(not INST.parse_manifest(null, EXE).ok, "nulo")
 	T.ok(not INST.parse_manifest({"version": "1", "url": "u"}, EXE).ok, "sem sha256 (o updater antigo também recusa)")
 	T.ok(not INST.parse_manifest({"version": "1", "sha256": "b".repeat(64)}, EXE).ok, "sem url")
@@ -157,8 +165,13 @@ func test_manifest_rejects_bad_input() -> void:
 		"hash curto": [{"name": EXE, "size": 1, "sha256": "c".repeat(63)}],
 		"sem hash": [{"name": EXE, "size": 1}],
 	}
+	var ok_raw := base.duplicate()
+	ok_raw.format = 2
+	ok_raw.files = [{"name": EXE, "size": 1, "sha256": "c".repeat(64)}, {"name": DLL, "size": 1, "sha256": "c".repeat(64)}]
+	T.ok(INST.parse_manifest(JSON.parse_string(JSON.stringify(ok_raw)), EXE).ok, "controle: lista válida é aceita")
 	for k in cases:
 		var raw := base.duplicate()
+		raw.format = 2
 		raw.files = cases[k]
 		T.ok(not INST.parse_manifest(JSON.parse_string(JSON.stringify(raw)), EXE).ok, "recusa: %s" % k)
 
@@ -188,7 +201,7 @@ func test_v1_exe_only_still_works() -> void:
 	var new_exe := _bytes("exe-new", 4000)
 	# como o CI de hoje: zip só com o exe; e numa subpasta, que o updater antigo também aceitava
 	var z := _zip(d, {"pasta/" + EXE: new_exe})
-	var m := _parsed({"version": "0.135.0", "url": "u", "sha256": FileAccess.get_sha256(z), "size": 1, "exe": EXE})
+	var m := _parsed({"version": "0.135.0", "url": "u", "sha256": FileAccess.get_sha256(z), "size": _len(z), "exe": EXE})
 	T.eq(_install(d, z, m), "", "instala")
 	T.eq(_read(d.path_join(EXE)), new_exe, "exe novo")
 	INST.recover(d)
@@ -202,7 +215,7 @@ func test_v1_falls_back_to_any_exe_like_old_updater() -> void:
 	_write(d.path_join(EXE), _bytes("exe-old"))
 	var new_exe := _bytes("exe-renomeado")
 	var z := _zip(d, {"Jogo.console.exe": _bytes("console"), "Jogo.exe": new_exe})
-	var m := _parsed({"version": "2", "url": "u", "sha256": FileAccess.get_sha256(z), "exe": EXE})
+	var m := _parsed({"version": "2", "url": "u", "sha256": FileAccess.get_sha256(z), "size": _len(z), "exe": EXE})
 	T.eq(_install(d, z, m), "", "aceita o exe com outro nome no formato 1")
 	T.eq(_read(d.path_join(EXE)), new_exe, "pula o .console.exe")
 
@@ -285,7 +298,7 @@ func test_not_a_zip_changes_nothing() -> void:
 	_write(d.path_join(EXE), old_exe)
 	var z := d.path_join(INST.ZIP_NAME)
 	_write(z, _bytes("<html>página de erro</html>"))
-	var raw := {"version": "2", "url": "u", "sha256": FileAccess.get_sha256(z), "exe": EXE}
+	var raw := {"version": "2", "url": "u", "sha256": FileAccess.get_sha256(z), "size": _len(z), "exe": EXE}
 	var err := _install(d, z, _parsed(raw))
 	T.ok(err != "", "recusa o que não é zip: %s" % err)
 	T.eq(_read(d.path_join(EXE)), old_exe, "exe intacto")
@@ -495,7 +508,7 @@ func test_renamed_exe_v1_installs_over_running_exe() -> void:
 	_write(d.path_join("Ecos.exe"), _bytes("exe-old"))
 	var new_exe := _bytes("exe-new", 4000)
 	var z := _zip(d, {EXE: new_exe})
-	var raw := {"version": "0.135.0", "url": "u", "sha256": FileAccess.get_sha256(z), "size": 1, "exe": EXE}
+	var raw := {"version": "0.135.0", "url": "u", "sha256": FileAccess.get_sha256(z), "size": _len(z), "exe": EXE}
 	var m := INST.parse_manifest(raw, "Ecos.exe")
 	T.ok(m.ok, "aceita com o exe renomeado")
 	T.eq(_install(d, z, m), "", "instala")
@@ -526,11 +539,11 @@ func test_renamed_exe_v2_installs_and_does_not_loop() -> void:
 
 
 func test_manifest_rejects_target_collision_and_bad_running_name() -> void:
-	var raw := {"version": "1", "url": "u", "sha256": "b".repeat(64), "exe": EXE, "files": [
+	var raw := {"version": "1", "url": "u", "sha256": "b".repeat(64), "size": 1, "exe": EXE, "format": 2, "files": [
 		{"name": EXE, "size": 1, "sha256": "c".repeat(64)}, {"name": "Ecos.exe", "size": 1, "sha256": "d".repeat(64)}]}
 	T.ok(not INST.parse_manifest(raw, "Ecos.exe").ok, "outro arquivo do manifesto cairia em cima do exe renomeado")
-	T.ok(INST.parse_manifest(raw, EXE).ok, "sem renomear, os dois nomes são diferentes")
-	var v1 := {"version": "1", "url": "u", "sha256": "b".repeat(64), "exe": EXE}
+	T.ok(not INST.parse_manifest(raw, EXE).ok, "um segundo .exe na lista é recusado mesmo sem colisão")
+	var v1 := {"version": "1", "url": "u", "sha256": "b".repeat(64), "size": 1, "exe": EXE}
 	T.ok(not INST.parse_manifest(v1, "Ecos..exe").ok, "nome do exe em uso inválido: não atualiza sozinho")
 	T.ok(not INST.parse_manifest(v1, "Ecos.com").ok, "exe em uso sem .exe")
 
@@ -853,6 +866,181 @@ func test_p2_journal_done_but_file_missing_is_not_cleaned() -> void:
 	T.ok(r.action != "cleaned", "não limpa como se estivesse completo: %s" % r.action)
 	T.eq(r.action, "rolled_back", "volta para a versão antiga comprovada (DLL e exe antigos nos .old)")
 	T.ok(_is_old(s), "versão antiga inteira")
+
+
+# ---------------------------------------------------------------- Etapa 2B: allowlist, formato, limites, zip, diagnóstico
+
+func _v2(files: Array, extra := {}) -> Dictionary:
+	var raw := {"version": "0.135.0", "url": "u", "sha256": "b".repeat(64), "size": 1, "exe": EXE, "format": 2,
+		"files": files}
+	raw.merge(extra, true)
+	return INST.parse_manifest(JSON.parse_string(JSON.stringify(raw)), EXE)
+
+
+func _f(n: String, size := 1) -> Dictionary:
+	return {"name": n, "size": size, "sha256": "c".repeat(64)}
+
+
+func test_2b_constants_cover_real_artifacts() -> void:
+	T.eq(INST.MAX_FILES, 1 + INST.ALLOWED_LIBS.size(), "MAX_FILES = exe + allowlist")
+	T.ok(INST.ALLOWED_LIBS.has(DLL), "a DLL do Terrain3D está na allowlist")
+	for k in INST.ALLOWED_LIBS:
+		T.eq(k, k.to_lower(), "chave da allowlist em minúsculas: %s" % k)
+		T.ok(INST.valid_name(k), "nome da allowlist é válido: %s" % k)
+	# tamanhos medidos em 01/12/2026 (ver o comentário dos limites em update_installer.gd)
+	T.ok(3_878_912 <= INST.max_size_for(DLL), "DLL real (3.878.912 B) cabe no limite")
+	T.ok(482_631_672 <= INST.EXE_MAX, "exe com Terrain3D (482.631.672 B) cabe no limite")
+	T.ok(367_319_530 <= INST.zip_max(), "zip da 0.134.0 (367.319.530 B) cabe no limite")
+	T.ok(INST.EXE_MAX <= 1024 * INST.MIB, "o limite do exe fica abaixo de 1 GiB (pico de memória do stage)")
+
+
+func test_2b_allowlist_only() -> void:
+	T.ok(_v2([_f(EXE), _f(DLL)]).ok, "controle: exe + DLL da allowlist")
+	T.ok(_v2([_f(EXE), _f(DLL.to_upper())]).ok, "a allowlist não diferencia maiúsculas (Windows)")
+	for n in ["version.dll", "dbghelp.dll", "winmm.dll", "libterrain.windows.debug.x86_64.dll",
+			"libterrain.windows.release.arm64.dll", "libgdsqlite.windows.template_release.x86_64.dll",
+			DLL + ".", DLL + " ", "x" + DLL, "nul.dll", "readme.txt"]:
+		T.ok(not _v2([_f(EXE), _f(n)]).ok, "recusa biblioteca fora da allowlist: '%s'" % n)
+	for n in ["CON.exe", "nul.exe", "Lpt1.exe", "com9.tar.exe", ".exe", "Jogo.exe.", "Jo\u007fgo.exe"]:
+		T.ok(not INST.valid_name(n), "nome reservado/estranho recusado: '%s'" % n)
+	T.ok(INST.valid_name("Ecos.exe") and INST.valid_name("console.exe"), "exe com nome comum continua válido")
+	# a limpeza não apaga sobras de DLLs que não são do jogo
+	var d := _dir()
+	for n in ["version.dll.old", "version.dll.new", DLL + ".old", "save.json"]:
+		_write(d.path_join(n), _bytes(n, 10))
+	INST.cleanup_leftovers(d, EXE)
+	_only_files(d, ["version.dll.old", "version.dll.new", "save.json"], "só a sobra da DLL da allowlist sai")
+	# diário que cita uma DLL fora da allowlist: bloqueado, nada mexido
+	var d2 := _dir()
+	_write(d2.path_join("version.dll"), _bytes("sistema"))
+	var fj := FileAccess.open(d2.path_join(INST.JOURNAL), FileAccess.WRITE)
+	fj.store_string(JSON.stringify({"phase": "swap", "files": [{"name": "version.dll", "size": 7, "had": false,
+		"sha256": "a".repeat(64)}]}))
+	fj.close()
+	T.eq(INST.recover(d2).action, "blocked", "diário com DLL fora da allowlist fica bloqueado")
+	T.eq(_read(d2.path_join("version.dll")), _bytes("sistema"), "e não mexe na DLL")
+
+
+func test_2b_format_rules() -> void:
+	var v1 := {"version": "1", "url": "u", "sha256": "b".repeat(64), "size": 1, "exe": EXE}
+	var files := [_f(EXE)]
+	var cases := {
+		"formato 1 explícito, sem files": [{"format": 1}, true],
+		"formato 2.0 (float do JSON) com files": [{"format": 2.0, "files": files}, true],
+		"files sem format": [{"files": files}, false],
+		"format 1 com files": [{"format": 1, "files": files}, false],
+		"format 2 sem files": [{"format": 2}, false],
+		"format 0": [{"format": 0}, false],
+		"format negativo": [{"format": -2, "files": files}, false],
+		"format texto": [{"format": "2", "files": files}, false],
+		"format fracionário": [{"format": 2.5, "files": files}, false],
+		"format nulo": [{"format": null}, false],
+		"format lista": [{"format": [2], "files": files}, false],
+	}
+	for k in cases:
+		var raw := v1.duplicate()
+		raw.merge(cases[k][0], true)
+		var m := INST.parse_manifest(JSON.parse_string(JSON.stringify(raw)), EXE)
+		T.eq(m.ok, cases[k][1], "%s: %s" % [k, m.get("error", "aceito")])
+	var raw3 := v1.duplicate()
+	raw3.merge({"format": 3, "files": files}, true)
+	var m3 := INST.parse_manifest(raw3, EXE)
+	T.ok(not m3.ok and m3.get("manual", false), "formato mais novo: recusado e manda baixar à mão")
+	T.eq(m3.get("version", ""), "1", "e informa a versão, para o painel mostrar a versão nova")
+	for bad in [{"version": "1.2.x"}, {"version": ""}, {"version": 135}, {"version": "1.-2"}, {"url": ""},
+			{"url": 5}, {"exe": "Jogo.bat"}]:
+		var raw := v1.duplicate()
+		raw.merge(bad, true)
+		T.ok(not INST.parse_manifest(raw, EXE).ok, "recusa %s" % JSON.stringify(bad))
+
+
+func test_2b_size_limits() -> void:
+	var v1 := {"version": "1", "url": "u", "sha256": "b".repeat(64), "exe": EXE}
+	for s in [null, 0, -5, "10", 1.5, INST.zip_max() + 1]:
+		var raw := v1.duplicate()
+		raw.size = s
+		T.ok(not INST.parse_manifest(raw, EXE).ok, "recusa tamanho de pacote %s" % str(s))
+	var no_size := v1.duplicate()
+	T.ok(not INST.parse_manifest(no_size, EXE).ok, "tamanho do pacote é obrigatório")
+	T.ok(_v2([_f(EXE, INST.EXE_MAX)]).ok, "exe no limite")
+	T.ok(not _v2([_f(EXE, INST.EXE_MAX + 1)]).ok, "exe acima do limite")
+	T.ok(_v2([_f(EXE), _f(DLL, INST.max_size_for(DLL))]).ok, "DLL no limite")
+	T.ok(not _v2([_f(EXE), _f(DLL, INST.max_size_for(DLL) + 1)]).ok, "DLL acima do limite")
+	T.ok(not _v2([_f(EXE, 0)]).ok, "arquivo vazio")
+	T.ok(not _v2([_f(EXE, 10)], {"size": 10 + INST.ZIP_OVERHEAD + 1}).ok, "zip maior que os arquivos + cabeçalhos")
+	T.ok(_v2([_f(EXE, 10)], {"size": 10 + INST.ZIP_OVERHEAD}).ok, "zip no limite dos arquivos + cabeçalhos")
+
+
+func test_2b_zip_entries_and_download_size() -> void:
+	var exe := _bytes("exe-new", 4000)
+	var dll := _bytes("dll-1", 2000)
+	var old_exe := _bytes("exe-old")
+	# DLL numa subpasta: no formato 2 só vale a raiz
+	var d := _dir()
+	_write(d.path_join(EXE), old_exe)
+	var z := _zip(d, {EXE: exe, "bin/" + DLL: dll})
+	var err := _install(d, z, _parsed(_manifest_v2(z, {EXE: exe, DLL: dll})))
+	T.ok(err != "", "DLL fora da raiz do zip é recusada: %s" % err)
+	T.eq(_read(d.path_join(EXE)), old_exe, "exe intacto")
+	_only_files(d, [EXE, INST.ZIP_NAME], "nada gravado")
+	# o mesmo nome duas vezes (maiúsculas diferentes): pacote ambíguo
+	var d2 := _dir()
+	_write(d2.path_join(EXE), old_exe)
+	var z2 := _zip(d2, {EXE: exe, DLL: dll, DLL.to_upper(): _bytes("outra")})
+	T.ok(_install(d2, z2, _parsed(_manifest_v2(z2, {EXE: exe, DLL: dll}))) != "", "nome repetido no zip é recusado")
+	_only_files(d2, [EXE, INST.ZIP_NAME], "nada gravado (ambíguo)")
+	# entradas a mais no zip nunca são extraídas
+	var d3 := _dir()
+	_write(d3.path_join(EXE), old_exe)
+	var z3 := _zip(d3, {"version.dll": _bytes("hijack"), "../fora.dll": _bytes("x"), "leia.txt": _bytes("t"),
+		EXE: exe, DLL: dll})
+	T.eq(_install(d3, z3, _parsed(_manifest_v2(z3, {EXE: exe, DLL: dll}))), "", "instala só o que está na lista")
+	INST.recover(d3)
+	DirAccess.remove_absolute(z3)
+	_only_files(d3, [EXE, DLL], "version.dll, leia.txt e ../fora.dll não foram extraídos")
+	T.ok(not FileAccess.file_exists(ProjectSettings.globalize_path(ROOT).path_join("fora.dll")), "nada fora da pasta")
+	# download com tamanho diferente do manifesto: recusado antes do hash
+	var d4 := _dir()
+	_write(d4.path_join(EXE), old_exe)
+	var z4 := _zip(d4, {EXE: exe})
+	var m4 := _parsed(_manifest_v2(z4, {EXE: exe}))
+	var fa := FileAccess.open(z4, FileAccess.READ_WRITE)
+	fa.seek_end()
+	fa.store_8(0)
+	fa.close()
+	T.eq(INST.stage(d4, z4, m4).error, "O arquivo baixado veio com tamanho errado. Tente de novo.", "zip com 1 byte a mais")
+	_only_files(d4, [EXE, INST.ZIP_NAME], "nada gravado (tamanho)")
+
+
+func test_2b_diagnose_libs() -> void:
+	var has_terrain := func(p: String) -> bool: return p == INST.ALLOWED_LIBS[DLL].extension
+	var none := func(_p: String) -> bool: return false
+	var yes := func(_p: String) -> bool: return true
+	T.eq(INST.expected_libs(none), [], "build sem o .gdextension não espera a DLL (Release A)")
+	T.eq(INST.expected_libs(has_terrain), [DLL], "build com o Terrain3D espera a DLL (Release B)")
+	var d := _dir()
+	var dll := _bytes("dll-1", 2000)
+	var exe := _bytes("exe", 100)
+	var z := _zip(d, {EXE: exe, DLL: dll})
+	var m := _parsed(_manifest_v2(z, {EXE: exe, DLL: dll}))
+	var st := func(loaded: Callable, man: Dictionary) -> String:
+		return INST.diagnose_libs(d, [DLL], loaded, man)[0].state
+	T.eq(st.call(none, {}), "missing", "sem o arquivo e sem carregar: ausente")
+	T.eq(st.call(none, m), "missing", "ausente também com o manifesto")
+	_write(d.path_join(DLL), dll)
+	T.eq(st.call(yes, {}), "ok", "carregou")
+	T.eq(st.call(yes, m), "ok", "carregou e confere com o publicado")
+	T.eq(st.call(none, {}), "load_failed", "arquivo presente, não carregou, sem como conferir: causa desconhecida")
+	T.eq(st.call(none, m), "load_failed", "arquivo certo mas não carregou: causa desconhecida (não culpa o Windows)")
+	var bad := dll.duplicate()
+	bad[3] = bad[3] ^ 1
+	_write(d.path_join(DLL), bad)
+	T.eq(st.call(none, {}), "load_failed", "sem o manifesto nunca conclui hash errado")
+	T.eq(st.call(none, m), "hash_mismatch", "com o manifesto desta versão: diferente do publicado")
+	T.eq(st.call(yes, m), "hash_mismatch", "carregou, mas é diferente do publicado")
+	var e: Dictionary = INST.diagnose_libs(d, [DLL], none)[0]
+	T.eq(e.name, DLL, "nome")
+	T.ok(str(e.label) != "", "tem um nome para o jogador")
 
 
 func test_zz_cleanup() -> void:
