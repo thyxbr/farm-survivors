@@ -1,9 +1,24 @@
-# Em todo PR para o main: só os testes (em paralelo, no GitHub), para não precisar rodar a suíte inteira
-# na máquina a cada alteração. PR que só mexe em docs, .claude, tools/blender ou protótipos não roda nada.
+# Em todo PR para o main: os testes (em paralelo, no GitHub), para não precisar rodar a suíte inteira
+# na máquina a cada alteração, e a validação do pacote (package-pr + boot-check-pr): export Windows real com o
+# Terrain3D oficial (overlay fixado por SHA-256 quando o projeto ainda não tem o addon), conferência do export,
+# montagem e conferência do zip + latest.json e o exe tirado do zip ligado no Windows, exigindo a DLL "ok".
+# Nada disso assina, numera versão, faz commit/push, publica ou usa secret: o pacote vira só um artefato temporário.
+# PR que só mexe em docs, .claude, tools/blender ou protótipos não roda nada.
 # A cada push no main: roda os testes (unitários + gameplay + multiplayer) e, se passarem,
 # numera a versão nova (commit "Versão X [skip ci]" no main), publica o cliente Windows no GitHub Releases
 # (só quando o jogo mudou desde a última release; é de lá que o auto update do jogo baixa) e dispara o deploy do servidor no Easypanel.
 # O link de deploy fica no secret EASYPANEL_DEPLOY_URL (Settings → Secrets and variables → Actions).
+#
+# Quem pode publicar (export, boot-check, release, deploy, verify): SÓ o repositório thyxbr/farm-survivors, na
+# ref refs/heads/main, num push ou num "Run workflow" (workflow_dispatch) disparado no main — o dispatch no main
+# continua republicando, como antes. A condição está repetida no `if` de cada job de publicação (a expressão
+# PUBLICAR abaixo, igual em todos) e, de novo, num passo "Trava de publicação" que confere as variáveis do runner
+# antes de qualquer checkout, git com escrita, release ou deploy. PR (ref refs/pull/N/merge), fork e dispatch
+# em outra branch nunca publicam: o dispatch fora do main roda só os testes e a validação do pacote.
+#   PUBLICAR = github.repository == 'thyxbr/farm-survivors' && github.ref == 'refs/heads/main'
+#              && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+#   VALIDAR  = github.event_name == 'pull_request'
+#              || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
 name: Testes e deploy
 
 on:
@@ -19,11 +34,18 @@ on:
       - 'prototipo_asas/**'
   workflow_dispatch:
 
-# um deploy por vez; um push novo cancela o anterior que ainda estiver rodando
-# (em PR o grupo é o do PR: um push novo no PR cancela só os testes antigos daquele PR)
+# Token só de leitura por padrão; só export (commit da versão) e release pedem contents: write.
+permissions:
+  contents: read
+
+# PR: o grupo é o NÚMERO do PR (nunca o nome da branch: um PR de fork vindo de uma branch "main" caía no grupo
+# do deploy e o cancelava) e um push novo no PR cancela só a validação antiga daquele PR.
+# Fora de PR: o grupo é a ref, então um dispatch em outra branch nunca encosta no grupo do main. Publicação não é
+# cancelada no meio (um deploy cortado entre o commit da versão e a release deixava o main numerado sem
+# release): a execução nova espera na fila; se o main andou, o push da versão da antiga falha e a nova publica.
 concurrency:
-  group: deploy-${{ github.event_name == 'pull_request' && github.head_ref || 'main' }}
-  cancel-in-progress: true
+  group: deploy-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('ref-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   GODOT_VERSION: "4.7.2"
@@ -133,13 +155,208 @@ jobs:
         if: failure() && matrix.suite == 'multiplayer'
         run: tail -n 60 server.log ana.log beto.log || true
 
+  # Validação do pacote nos PRs (e num dispatch fora do main), SEM publicar: o mesmo export e o mesmo
+  # tools/release/verify_package.gd do job export, mas com token só de leitura, checkout sem credencial, sem
+  # secret, sem assinatura, sem numerar versão e sem git com escrita. Quando o projeto ainda não tem o
+  # addons/terrain_3d, entra o Terrain3D 1.1.0 oficial (tools/release/terrain3d_overlay.sh: zip, árvore, DLL e
+  # .so fixados por SHA-256), para o pacote levar a DLL real. O resultado é só o artefato pacote-pr-terrain3d.
+  package-pr:
+    name: Validar pacote com Terrain3D (sem publicar)
+    needs: test
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')   # VALIDAR
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash   # -eo pipefail: o código de saída do Godot não se perde no `| tee`
+    env:
+      DLL: libterrain.windows.release.x86_64.dll
+      DLL_SHA: 7ada91d28444a6cdb23f79b70f0461a9ffb62f345af79a1df7b9a4d47be8ef92
+    steps:
+      - name: Trava (este job nunca roda na publicação)
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "push" ] || { [ "$GITHUB_EVENT_NAME" != "pull_request" ] && [ "$GITHUB_REF" = "refs/heads/main" ]; }; then
+            echo "::error::A validação do pacote não roda em push nem no main ($GITHUB_REF, $GITHUB_EVENT_NAME)"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false   # nenhum git com escrita aqui
+
+      - name: Cache do Godot
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ~/godot
+          key: godot-${{ env.GODOT_VERSION }}-linux
+
+      - name: Baixar Godot
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/godot
+          wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip" -O /tmp/godot.zip
+          unzip -q /tmp/godot.zip -d /tmp
+          mv "/tmp/Godot_v${GODOT_VERSION}-stable_linux.x86_64" ~/godot/godot
+          chmod +x ~/godot/godot
+
+      - name: Cache do template de export (Windows)
+        id: tcache
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/godot/export_templates
+          key: godot-templates-${{ env.GODOT_VERSION }}-windows
+
+      - name: Baixar template de export
+        if: steps.tcache.outputs.cache-hit != 'true'
+        run: |
+          dir="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          mkdir -p "$dir"
+          wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_export_templates.tpz" -O /tmp/templates.tpz
+          unzip -q -j /tmp/templates.tpz templates/version.txt templates/windows_release_x86_64.exe templates/windows_debug_x86_64.exe -d "$dir"
+          rm /tmp/templates.tpz
+          ls -la "$dir"
+
+      # o zip oficial vai para fora do workspace; só addons/terrain_3d/ (menos csharp/) entra no projeto
+      - name: Terrain3D oficial (overlay fixado por SHA-256)
+        run: |
+          if [ -e addons/terrain_3d ]; then
+            echo "O projeto já tem addons/terrain_3d: valida o addon do repositório, sem overlay."
+          else
+            bash tools/release/terrain3d_overlay.sh . "$RUNNER_TEMP/terrain3d"
+            echo "T3D_OVERLAY=1" >> "$GITHUB_ENV"
+          fi
+          test -s "addons/terrain_3d/bin/$DLL" && test -s addons/terrain_3d/terrain.gdextension && test -s addons/terrain_3d/LICENSE.txt
+
+      - name: Importar e exportar
+        run: |
+          ~/godot/godot --headless --path . --import 2>&1 | tee import.log
+          if grep -q "SCRIPT ERROR" import.log; then
+            echo "::error::Erro de script ao importar o projeto com o Terrain3D"
+            grep -A1 "SCRIPT ERROR" import.log
+            exit 1
+          fi
+          if grep -qiE "Can't open dynamic library|Error loading extension|GDExtension.*(failed|error)" import.log; then
+            echo "::error::Uma GDExtension não carregou no Linux"
+            grep -iE "dynamic library|extension" import.log
+            exit 1
+          fi
+          grep -q "res://addons/terrain_3d/terrain.gdextension" .godot/extension_list.cfg \
+            || { echo "::error::O import não registrou o Terrain3D (.godot/extension_list.cfg)"; exit 1; }
+          mkdir -p build
+          ~/godot/godot --headless --path . --export-release "Windows Desktop" build/EcosDeValdoria.exe 2>&1 | tee export.log
+          test -s build/EcosDeValdoria.exe || { echo "::error::O export não gerou o exe"; exit 1; }
+          ls -la build
+
+      - name: Conferir o que o export gerou
+        run: |
+          ~/godot/godot --headless --path . -s res://tools/release/verify_package.gd -- --check-build=build | tee check.log
+          grep -qx "\[package\] OK" check.log || { echo "::error::O verify_package --check-build não fechou OK"; exit 1; }
+          grep -qx "\[package\] bibliotecas esperadas por este projeto: $DLL" check.log \
+            || { echo "::error::O verify_package não esperou a DLL do Terrain3D"; exit 1; }
+          # com o overlay, a DLL que o export copiou tem que ser exatamente a oficial fixada
+          if [ "${T3D_OVERLAY:-0}" = 1 ] && [ "$(sha256sum "build/$DLL" | cut -c1-64)" != "$DLL_SHA" ]; then
+            echo "::error::A DLL do export não é a do Terrain3D 1.1.0 fixada"
+            exit 1
+          fi
+
+      # versão do project.godot, sem numerar nem gravar nada; a url é só texto (nada é publicado)
+      - name: Montar e conferir o pacote (zip + latest.json)
+        run: |
+          ver=$(grep -oP 'config/version="\K[^"]+' project.godot)
+          prefix="https://github.com/${{ github.repository }}/releases/download/"
+          ~/godot/godot --headless --path . -s res://tools/release/verify_package.gd -- \
+            --make=build --out=dist --version="$ver" --url="${prefix}v$ver/EcosDeValdoria-v$ver-windows.zip" \
+            --url-prefix="$prefix" | tee make.log
+          grep -qx "\[package\] OK" make.log || { echo "::error::O verify_package não fechou OK"; exit 1; }
+          zip="dist/EcosDeValdoria-v$ver-windows.zip"
+          cat dist/latest.json
+          test "$(ls dist | wc -l)" -eq 2 || { echo "::error::O pacote deveria ter só o zip e o latest.json"; ls -la dist; exit 1; }
+          test "$(jq -r .format dist/latest.json)" = "2" || { echo "::error::latest.json não é formato 2"; exit 1; }
+          test "$(jq -r .sha256 dist/latest.json)" = "$(sha256sum "$zip" | cut -c1-64)" || { echo "::error::Hash do zip diferente do latest.json"; exit 1; }
+          test "$(jq -r .size dist/latest.json)" = "$(stat -c %s "$zip")" || { echo "::error::Tamanho do zip diferente do latest.json"; exit 1; }
+          test "$(jq -r '[.files[].name] | sort | join(",")' dist/latest.json)" = "EcosDeValdoria.exe,$DLL" \
+            || { echo "::error::O manifesto devia listar o exe e a DLL do Terrain3D"; exit 1; }
+          test "$(unzip -Z1 "$zip" | LC_ALL=C sort | paste -sd, -)" = "EcosDeValdoria.exe,$DLL" \
+            || { echo "::error::O zip devia ter só o exe e a DLL, na raiz"; exit 1; }
+          test "$(jq -r --arg n "$DLL" '.files[] | select(.name == $n) | .sha256' dist/latest.json)" = "$(sha256sum "build/$DLL" | cut -c1-64)" \
+            || { echo "::error::O hash da DLL no manifesto não é o da DLL exportada"; exit 1; }
+
+      - name: Guardar o pacote (artefato temporário, não é release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: pacote-pr-terrain3d
+          path: dist/
+          if-no-files-found: error
+          retention-days: 3
+
+  # Liga no Windows o exe tirado do zip validado acima, com a DLL ao lado, e exige a DLL "ok". Sem assinatura
+  # (o PR nunca assina), sem checkout e sem permissão de escrita.
+  boot-check-pr:
+    name: Ligar o pacote validado (Windows, sem publicar)
+    needs: package-pr
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')   # VALIDAR
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      DLL: libterrain.windows.release.x86_64.dll
+    steps:
+      - name: Baixar o pacote
+        uses: actions/download-artifact@v4
+        with:
+          name: pacote-pr-terrain3d
+          path: dist
+
+      - name: Extrair o zip
+        shell: bash
+        run: |
+          zip=$(ls dist/*.zip)
+          test "$(unzip -Z1 "$zip" | LC_ALL=C sort | paste -sd, -)" = "EcosDeValdoria.exe,$DLL" \
+            || { echo "::error::O zip devia ter só o exe e a DLL"; exit 1; }
+          unzip -q "$zip" -d jogo
+          ls -la jogo
+          test "$(jq -r --arg n "$DLL" '.files[] | select(.name == $n) | .sha256' dist/latest.json)" = "$(sha256sum "jogo/$DLL" | cut -c1-64)" \
+            || { echo "::error::A DLL extraída não confere com o latest.json"; exit 1; }
+
+      - name: Ligar sem tela e exigir a DLL ok
+        shell: bash
+        run: |
+          set +e
+          ./jogo/EcosDeValdoria.exe --headless --quit-after 300 -- --boot-check > boot.log 2>&1
+          code=$?
+          set -e
+          cat boot.log
+          if grep -qiE "SCRIPT ERROR|Parse Error|GDExtension" boot.log; then
+            echo "::error::O exe mostrou erro de script ou de GDExtension ao ligar"
+            exit 1
+          fi
+          if [ "$code" -ne 0 ]; then
+            echo "::error::O exe saiu com código $code"
+            exit 1
+          fi
+          grep -q "Godot Engine" boot.log || { echo "::error::O exe não escreveu nada (não ligou?)"; exit 1; }
+          grep -q "^\[boot-check\] fim" boot.log || { echo "::error::O exe não fez a conferência das bibliotecas (--boot-check)"; exit 1; }
+          grep -qE "^\[boot-check\] bibliotecas esperadas: $DLL\s*$" boot.log \
+            || { echo "::error::O exe não esperou a DLL do Terrain3D"; exit 1; }
+          grep -qE "^\[boot-check\] biblioteca $DLL: ok\s*$" boot.log \
+            || { echo "::error::A DLL do Terrain3D não carregou (diagnóstico diferente de ok)"; exit 1; }
+          if grep -E "^\[boot-check\] biblioteca " boot.log | grep -vqE ": ok\s*$"; then
+            echo "::error::Uma biblioteca esperada pelo jogo não carregou"
+            exit 1
+          fi
+
   # Escolhe a versão (o CI numera sozinho, ninguém sobe config/version à mão) e exporta o cliente Windows
   # (artefato `cliente-windows`), que o job seguinte liga no Windows antes de publicar. Se o jogo não mudou
   # desde a última release, não exporta nada (skip=true) e os jobs seguintes passam sem fazer nada.
   export:
     name: Exportar cliente Windows
     needs: test
-    if: github.event_name != 'pull_request'   # PR só testa; boot-check, release e verify pulam junto
+    # PUBLICAR (ver o topo); PR, fork e dispatch fora do main pulam, e boot-check, release, deploy e verify junto
+    if: github.repository == 'thyxbr/farm-survivors' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 90   # inclui a espera pela aprovação manual da assinatura
     permissions:
@@ -151,6 +368,17 @@ jobs:
       version: ${{ steps.ver.outputs.version }}
       sha: ${{ steps.ver.outputs.sha }}
     steps:
+      # segunda trava, pelas variáveis do runner e não pela expressão do `if`: antes do checkout (que guarda o token
+      # com escrita) e de qualquer git com escrita
+      - name: Trava de publicação
+        run: |
+          if [ "$GITHUB_REPOSITORY" != "thyxbr/farm-survivors" ] || [ "$GITHUB_REF" != "refs/heads/main" ] \
+             || { [ "$GITHUB_EVENT_NAME" != "push" ] && [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]; }; then
+            echo "::error::Publicação recusada: $GITHUB_REPOSITORY $GITHUB_REF ($GITHUB_EVENT_NAME). Só push ou dispatch no refs/heads/main de thyxbr/farm-survivors publicam."
+            exit 1
+          fi
+          echo "Publicação permitida: $GITHUB_REPOSITORY $GITHUB_REF ($GITHUB_EVENT_NAME)"
+
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # histórico e tags, para comparar com a última release
@@ -188,6 +416,9 @@ jobs:
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git commit -q -m "Versão $ver [skip ci]" -- project.godot
+            # terceira trava, colada no único git push do workflow
+            [ "$GITHUB_REF" = "refs/heads/main" ] && [ "$GITHUB_REPOSITORY" = "thyxbr/farm-survivors" ] \
+              || { echo "::error::git push recusado fora do main de thyxbr/farm-survivors ($GITHUB_REF)"; exit 1; }
             # se o main andou (outro merge), este push falha e a execução do push mais novo numera e publica
             if ! git push origin HEAD:main; then
               echo "::error::O main recebeu outro merge enquanto este rodava; a execução desse merge publica a versão."
@@ -239,12 +470,15 @@ jobs:
           mkdir -p build
           ~/godot/godot --headless --path . --export-release "Windows Desktop" build/EcosDeValdoria.exe 2>&1 | tee export.log
           test -s build/EcosDeValdoria.exe || { echo "::error::O export não gerou o exe"; exit 1; }
-          # o cliente é um exe único: nenhuma DLL (GDExtension) pode ir junto, o Smart App Control a bloquearia
-          if ls build | grep -qiE '\.(dll|so)$'; then
-            echo "::error::O export gerou bibliotecas nativas ao lado do exe (o zip só leva o exe):"
-            ls -la build
-            exit 1
-          fi
+          ls -la build
+
+      # O export copia para o lado do exe a DLL de cada GDExtension do cliente (hoje, só a do Terrain3D, quando
+      # o addon está no projeto). Só passa: o exe e as bibliotecas da allowlist do auto update
+      # (ALLOWED_LIBS em scripts/autoload/update_installer.gd) que este projeto carrega, idênticas às do
+      # repositório, x86_64 e dentro dos limites de tamanho. Qualquer outra DLL ou arquivo falha aqui.
+      - name: Conferir o que o export gerou
+        if: steps.ver.outputs.skip == 'false'
+        run: ~/godot/godot --headless --path . -s res://tools/release/verify_package.gd -- --check-build=build
 
       # Assinatura digital (SignPath Foundation): sem ela o Controle Inteligente de Aplicativos do
       # Windows 11 barra o exe. Só roda quando a variável SIGNPATH_ORGANIZATION_ID existe no repositório
@@ -281,37 +515,66 @@ jobs:
           test -s build-assinado/EcosDeValdoria.exe || { echo "::error::O SignPath não devolveu o exe assinado"; ls -la build-assinado || true; exit 1; }
           mv -f build-assinado/EcosDeValdoria.exe build/EcosDeValdoria.exe
 
-      - name: Guardar o exe exportado
+      # O pacote que vai para a release, montado aqui (depois da assinatura) e conferido com o código do
+      # próprio jogo: o manifesto passa no parse do auto update (formato 2, allowlist, limites), o zip tem
+      # exatamente os arquivos listados, na raiz, e o stage() do jogo instala todos com tamanho e SHA-256
+      # certos. O boot-check liga o exe tirado DESTE zip e a release publica estes mesmos dois arquivos.
+      # O latest.json continua com os campos que o updater 0.134.0 lê (version, url, sha256, size, exe):
+      # ele instala só o exe, e o exe novo baixa a DLL que faltar (reparo).
+      - name: Montar e conferir o pacote (zip + latest.json)
+        if: steps.ver.outputs.skip == 'false'
+        run: |
+          ver="${{ steps.ver.outputs.version }}"
+          prefix="https://github.com/${{ github.repository }}/releases/download/"
+          ~/godot/godot --headless --path . -s res://tools/release/verify_package.gd -- \
+            --make=build --out=dist --version="$ver" --url="${prefix}v$ver/EcosDeValdoria-v$ver-windows.zip" \
+            --url-prefix="$prefix"
+          ls -la dist
+          cat dist/latest.json
+
+      - name: Guardar o pacote
         if: steps.ver.outputs.skip == 'false'
         uses: actions/upload-artifact@v4
         with:
           name: cliente-windows
-          path: build/EcosDeValdoria.exe
+          path: dist/
           if-no-files-found: error
           retention-days: 7
 
   # Liga o exe exportado no Windows (sem tela) antes de publicar: a 0.8.0 saiu quebrada porque o exe
   # dependia de uma DLL que o zip não levava (parse error em todo script que usa o banco). Falha com
   # SCRIPT ERROR, Parse Error, qualquer linha de GDExtension ou saída diferente de 0.
+  # O exe e as DLLs são tirados do zip que vai ser publicado (o mesmo que o jogador baixa).
+  # `-- --boot-check` faz o jogo dizer quais bibliotecas ele espera (ex.: a do Terrain3D) e se carregaram:
+  # qualquer uma que não esteja "ok" falha aqui.
   boot-check:
     name: Ligar o exe exportado (Windows)
     needs: export
+    if: github.repository == 'thyxbr/farm-survivors' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')   # PUBLICAR
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - name: Baixar o exe exportado
+      - name: Baixar o pacote
         if: needs.export.outputs.skip == 'false'
         uses: actions/download-artifact@v4
         with:
           name: cliente-windows
-          path: build
+          path: dist
+
+      - name: Extrair o zip
+        if: needs.export.outputs.skip == 'false'
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem dist -Filter *.zip | Select-Object -First 1
+          Expand-Archive -Path $zip.FullName -DestinationPath jogo
+          Get-ChildItem jogo | Format-Table Name, Length
 
       # com a assinatura ligada, o exe que vai para a release tem que chegar aqui com assinatura válida
       - name: Conferir a assinatura
         if: needs.export.outputs.skip == 'false' && vars.SIGNPATH_ORGANIZATION_ID != ''
         shell: pwsh
         run: |
-          $sig = Get-AuthenticodeSignature build/EcosDeValdoria.exe
+          $sig = Get-AuthenticodeSignature jogo/EcosDeValdoria.exe
           "Assinatura: $($sig.Status) - $($sig.SignerCertificate.Subject)"
           if ($sig.Status -ne 'Valid') { Write-Host "::error::O exe não tem assinatura válida: $($sig.StatusMessage)"; exit 1 }
 
@@ -320,7 +583,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          ./build/EcosDeValdoria.exe --headless --quit-after 300 > boot.log 2>&1
+          ./jogo/EcosDeValdoria.exe --headless --quit-after 300 -- --boot-check > boot.log 2>&1
           code=$?
           set -e
           cat boot.log
@@ -333,12 +596,19 @@ jobs:
             exit 1
           fi
           grep -q "Godot Engine" boot.log || { echo "::error::O exe não escreveu nada (não ligou?)"; exit 1; }
+          grep -q "^\[boot-check\] fim" boot.log || { echo "::error::O exe não fez a conferência das bibliotecas (--boot-check)"; exit 1; }
+          if grep -E "^\[boot-check\] biblioteca " boot.log | grep -vqE ": ok\s*$"; then
+            echo "::error::Uma biblioteca esperada pelo jogo não carregou:"
+            grep -E "^\[boot-check\] biblioteca " boot.log
+            exit 1
+          fi
 
   # Publica a release v<versão> com o zip e o latest.json que o auto update (scripts/autoload/updater.gd)
   # lê, usando exatamente o exe que o boot-check ligou.
   release:
     name: Publicar cliente (GitHub Releases)
     needs: [export, boot-check]
+    if: github.repository == 'thyxbr/farm-survivors' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')   # PUBLICAR
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -347,25 +617,38 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}   # sem checkout: o gh precisa saber o repositório
     steps:
-      - name: Baixar o exe exportado
+      - name: Trava de publicação
+        run: |
+          if [ "$GITHUB_REPOSITORY" != "thyxbr/farm-survivors" ] || [ "$GITHUB_REF" != "refs/heads/main" ] \
+             || { [ "$GITHUB_EVENT_NAME" != "push" ] && [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]; }; then
+            echo "::error::Publicação recusada: $GITHUB_REPOSITORY $GITHUB_REF ($GITHUB_EVENT_NAME). Só push ou dispatch no refs/heads/main de thyxbr/farm-survivors publicam."
+            exit 1
+          fi
+          echo "Publicação permitida: $GITHUB_REPOSITORY $GITHUB_REF ($GITHUB_EVENT_NAME)"
+
+      - name: Baixar o pacote
         if: needs.export.outputs.skip == 'false'
         uses: actions/download-artifact@v4
         with:
           name: cliente-windows
-          path: build
+          path: dist
 
+      # publica o zip e o latest.json montados e conferidos no job export (os mesmos que o boot-check ligou);
+      # aqui só confere de novo, sem Godot, que o zip é o que o manifesto descreve e que a url é desta versão
       - name: Publicar release
         if: needs.export.outputs.skip == 'false'
         run: |
           ver="${{ needs.export.outputs.version }}"
-          zip="EcosDeValdoria-v$ver-windows.zip"
-          (cd build && zip -9 -q "../$zip" EcosDeValdoria.exe)
-          sha=$(sha256sum "$zip" | cut -d' ' -f1)
-          size=$(stat -c %s "$zip")
-          url="https://github.com/${{ github.repository }}/releases/download/v$ver/$zip"
-          printf '{"version": "%s", "url": "%s", "sha256": "%s", "size": %s, "exe": "EcosDeValdoria.exe"}\n' \
-            "$ver" "$url" "$sha" "$size" > latest.json
-          cat latest.json
+          zip="dist/EcosDeValdoria-v$ver-windows.zip"
+          url="https://github.com/${{ github.repository }}/releases/download/v$ver/EcosDeValdoria-v$ver-windows.zip"
+          cat dist/latest.json
+          test "$(ls dist | wc -l)" -eq 2 || { echo "::error::O pacote deveria ter só o zip e o latest.json"; ls -la dist; exit 1; }
+          test "$(jq -r .version dist/latest.json)" = "$ver" || { echo "::error::Versão do latest.json diferente de $ver"; exit 1; }
+          test "$(jq -r .url dist/latest.json)" = "$url" || { echo "::error::url do latest.json diferente de $url"; exit 1; }
+          test "$(jq -r .format dist/latest.json)" = "2" || { echo "::error::latest.json não é formato 2"; exit 1; }
+          test "$(jq -r .sha256 dist/latest.json)" = "$(sha256sum "$zip" | cut -d' ' -f1)" || { echo "::error::Hash do zip diferente do latest.json"; exit 1; }
+          test "$(jq -r .size dist/latest.json)" = "$(stat -c %s "$zip")" || { echo "::error::Tamanho do zip diferente do latest.json"; exit 1; }
+          cp dist/latest.json latest.json
           # se uma execução anterior foi cancelada no meio, a release pode existir sem os arquivos
           gh release delete "v$ver" --yes --cleanup-tag 2>/dev/null || true
           gh release create "v$ver" "$zip" latest.json --target "${{ needs.export.outputs.sha }}" --title "v$ver" \
@@ -376,10 +659,19 @@ jobs:
   deploy:
     name: Deploy no Easypanel
     needs: [test, boot-check, release]
-    if: github.event_name != 'pull_request'
+    if: github.repository == 'thyxbr/farm-survivors' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')   # PUBLICAR
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      - name: Trava de publicação
+        run: |
+          if [ "$GITHUB_REPOSITORY" != "thyxbr/farm-survivors" ] || [ "$GITHUB_REF" != "refs/heads/main" ] \
+             || { [ "$GITHUB_EVENT_NAME" != "push" ] && [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]; }; then
+            echo "::error::Publicação recusada: $GITHUB_REPOSITORY $GITHUB_REF ($GITHUB_EVENT_NAME). Só push ou dispatch no refs/heads/main de thyxbr/farm-survivors publicam."
+            exit 1
+          fi
+          echo "Publicação permitida: $GITHUB_REPOSITORY $GITHUB_REF ($GITHUB_EVENT_NAME)"
+
       - name: Disparar deploy
         env:
           DEPLOY_URL: ${{ secrets.EASYPANEL_DEPLOY_URL }}
@@ -403,6 +695,7 @@ jobs:
   verify:
     name: Conferir servidor publicado
     needs: [export, deploy]
+    if: github.repository == 'thyxbr/farm-survivors' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')   # PUBLICAR
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
