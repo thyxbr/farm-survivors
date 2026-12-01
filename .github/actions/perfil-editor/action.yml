@@ -1,0 +1,37 @@
+name: Perfil do editor Godot (primeira execução)
+description: >
+  Cria o editor_settings do Godot no runner limpo ANTES do import do projeto, rodando o próprio Godot num
+  projeto vazio (sem addons). Motivo (Godot 4.7.2, editor/settings/editor_settings.cpp): no primeiro uso, sem
+  arquivo de configurações, EditorSettings::create() não chama _handle_setting_compatibility(), então os nomes
+  antigos de configuração (ex.: interface/editor/display_scale, que virou interface/editor/appearance/display_scale)
+  não são redirecionados e voltam Nil. Os plugins de editor do SimpleGrassTextured (gui/toolbar.gd,
+  gui/domain_range.gd) e do Terrain3D (src/double_slider.gd) leem o nome antigo num int tipado e o import do
+  projeto dá SCRIPT ERROR. Com o arquivo já criado, o import carrega o perfil e o nome antigo resolve.
+  Não mexe no projeto nem nos addons; o import do projeto continua falhando com qualquer SCRIPT ERROR.
+  Use depois de baixar o Godot em ~/godot/godot e antes do primeiro import do projeto.
+runs:
+  using: composite
+  steps:
+    - name: Criar o perfil do editor num projeto vazio
+      shell: bash
+      run: |
+        set -eo pipefail
+        cfg="${XDG_CONFIG_HOME:-$HOME/.config}/godot"   # OS_LinuxBSD::get_config_path() + "godot"
+        f="$cfg/editor_settings-${GODOT_VERSION%.*}.tres"   # 4.7.2 → editor_settings-4.7.tres
+        if [ -e "$f" ]; then
+          echo "perfil do editor já existe: $f"
+        else
+          t="$RUNNER_TEMP/perfil-editor"
+          mkdir -p "$t"
+          printf 'config_version=5\n' > "$t/project.godot"
+          ~/godot/godot --headless --path "$t" --import 2>&1 | tee "$t/import.log"
+          if grep -q "SCRIPT ERROR" "$t/import.log"; then
+            echo "::error::Erro de script ao criar o perfil do editor (projeto vazio)"
+            exit 1
+          fi
+        fi
+        test -s "$f" || { echo "::error::O Godot não criou o perfil do editor em $f"; ls -la "$cfg" || true; exit 1; }
+        grep -q '^interface/editor/appearance/display_scale = ' "$f" \
+          || { echo "::error::O perfil $f não tem interface/editor/appearance/display_scale"; exit 1; }
+        echo "perfil do editor pronto: $f"
+        grep -E '^interface/editor/appearance/(custom_)?display_scale = ' "$f"

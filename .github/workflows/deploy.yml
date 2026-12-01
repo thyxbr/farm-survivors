@@ -93,6 +93,10 @@ jobs:
           mv "/tmp/Godot_v${GODOT_VERSION}-stable_linux.x86_64" ~/godot/godot
           chmod +x ~/godot/godot
 
+      # perfil do editor criado pelo próprio Godot num projeto vazio: sem ele, o primeiro import dá SCRIPT ERROR
+      # nos plugins de editor do SGT e do Terrain3D (ver a ação)
+      - uses: ./.github/actions/perfil-editor
+
       - name: Importar assets
         run: |
           echo "$HOME/godot" >> "$GITHUB_PATH"
@@ -213,6 +217,9 @@ jobs:
           unzip -q /tmp/godot.zip -d /tmp
           mv "/tmp/Godot_v${GODOT_VERSION}-stable_linux.x86_64" ~/godot/godot
           chmod +x ~/godot/godot
+
+      # perfil do editor antes do primeiro import (ver .github/actions/perfil-editor)
+      - uses: ./.github/actions/perfil-editor
 
       - name: Cache do template de export (Windows)
         id: tcache
@@ -475,6 +482,10 @@ jobs:
           unzip -q /tmp/godot.zip -d /tmp
           mv "/tmp/Godot_v${GODOT_VERSION}-stable_linux.x86_64" ~/godot/godot
           chmod +x ~/godot/godot
+
+      # perfil do editor antes do primeiro import (ver .github/actions/perfil-editor), igual ao package-pr
+      - uses: ./.github/actions/perfil-editor
+        if: steps.ver.outputs.skip == 'false'
 
       # o pacote completo de templates tem ~1 GB; guardamos só o do Windows
       - name: Cache do template de export (Windows)
