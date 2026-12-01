@@ -5,6 +5,9 @@
 #
 #   tools/release/terrain3d_overlay.sh <pasta do projeto> <pasta de trabalho, fora do projeto>
 #   T3D_ZIP=<arquivo>  usa um zip já baixado (testes locais); é conferido exatamente como o baixado.
+#   tools/release/terrain3d_overlay.sh --verify <pasta do projeto>
+#                      quando o addon já está no repositório (Release B): não baixa nem copia nada, só confere
+#                      o addons/terrain_3d do projeto contra os mesmos hashes fixados abaixo.
 #
 # Procedência (auditoria da Etapa 2C, 01/12/2026): release v1.1.0-stable de TokisanGames/Terrain3D (MIT), o
 # asset que o GitHub registra com este SHA-256. A DLL Windows, a .so Linux e a árvore inteira abaixo (175
@@ -38,6 +41,35 @@ tree_sha() { # pasta → hash da árvore (a saída do sha256sum é normalizada: 
 	(cd "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum \
 		| sed -E 's/^([0-9a-f]{64}) [ *]/\1  /') | sha256sum | cut -c1-64
 }
+# confere uma pasta addons/terrain_3d contra o oficial fixado: quantidade de arquivos, sem csharp/ nem link,
+# hash da árvore, DLL Windows, .so Linux, LICENSE.txt (MIT), plugin.cfg 1.1.0 e terrain.gdextension
+check_addon() {
+	local src=$1 n t
+	[ -d "$src" ] || die "pasta do addon ausente: $src"
+	[ -z "$(find "$src" -type l)" ] || die "o addon em $src tem link simbólico"
+	[ -z "$(find "$src" -path '*/csharp*')" ] || die "o addon em $src não devia ter csharp/"
+	n=$(find "$src" -type f | wc -l)
+	[ "$n" -eq "$FILES" ] || die "o addon em $src tem $n arquivos; esperado $FILES"
+	t=$(tree_sha "$src")
+	[ "$t" = "$TREE_SHA" ] || die "hash da árvore do addon diferente: $t (esperado $TREE_SHA)"
+	[ "$(sha "$src/$DLL")" = "$DLL_SHA" ] || die "SHA-256 da DLL Windows diferente: $(sha "$src/$DLL")"
+	[ "$(sha "$src/$SO")" = "$SO_SHA" ] || die "SHA-256 da biblioteca Linux diferente: $(sha "$src/$SO")"
+	[ -s "$src/LICENSE.txt" ] && grep -q "MIT License" "$src/LICENSE.txt" || die "falta o LICENSE.txt (MIT) do addon"
+	grep -qx 'version="1.1.0"' "$src/plugin.cfg" || die "plugin.cfg não é da versão 1.1.0"
+	[ -s "$src/terrain.gdextension" ] || die "falta terrain.gdextension"
+}
+
+# Modo --verify (Release B, o addon já está no repositório): confere o addons/terrain_3d do projeto contra o
+# mesmo oficial fixado acima, sem baixar nem copiar nada. Usado pelo package-pr e pelo export.
+if [ "${1:-}" = "--verify" ]; then
+	[ $# -eq 2 ] || die "uso: $0 --verify <pasta do projeto>"
+	[ -f "$2/project.godot" ] || die "$2 não é um projeto Godot (falta project.godot)"
+	check_addon "$2/addons/terrain_3d"
+	echo "terrain3d-overlay: addons/terrain_3d do projeto confere com o Terrain3D 1.1.0 oficial ($FILES arquivos, árvore $TREE_SHA)"
+	echo "terrain3d-overlay: $DLL sha256 $DLL_SHA"
+	echo "terrain3d-overlay: $SO sha256 $SO_SHA"
+	exit 0
+fi
 
 [ $# -eq 2 ] || die "uso: $0 <pasta do projeto> <pasta de trabalho>"
 [ -f "$1/project.godot" ] || die "$1 não é um projeto Godot (falta project.godot)"
@@ -91,18 +123,9 @@ unzip -q "$zip" "${pick[@]}" -d "$stage"
 	|| die "a extração criou algo fora de addons/terrain_3d"
 src="$stage/addons/terrain_3d"
 [ -z "$(find "$stage" -type l)" ] || die "a extração criou link simbólico"
-[ -z "$(find "$src" -path '*/csharp*')" ] || die "csharp/ não devia ter sido extraído"
-n=$(find "$src" -type f | wc -l)
-[ "$n" -eq "$FILES" ] || die "foram extraídos $n arquivos; esperado $FILES"
 
-# 4. conferir o conteúdo extraído
-t=$(tree_sha "$src")
-[ "$t" = "$TREE_SHA" ] || die "hash da árvore do addon diferente: $t (esperado $TREE_SHA)"
-[ "$(sha "$src/$DLL")" = "$DLL_SHA" ] || die "SHA-256 da DLL Windows diferente: $(sha "$src/$DLL")"
-[ "$(sha "$src/$SO")" = "$SO_SHA" ] || die "SHA-256 da biblioteca Linux diferente: $(sha "$src/$SO")"
-[ -s "$src/LICENSE.txt" ] && grep -q "MIT License" "$src/LICENSE.txt" || die "falta o LICENSE.txt (MIT) do addon"
-grep -qx 'version="1.1.0"' "$src/plugin.cfg" || die "plugin.cfg não é da versão 1.1.0"
-[ -s "$src/terrain.gdextension" ] || die "falta terrain.gdextension"
+# 4. conferir o conteúdo extraído (quantidade, csharp/, árvore, DLL, .so, licença, versão)
+check_addon "$src"
 
 # 5. copiar para o projeto e conferir de novo onde ficou
 mkdir -p "$proj/addons"
