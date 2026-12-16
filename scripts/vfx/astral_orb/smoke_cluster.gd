@@ -10,7 +10,7 @@ extends RefCounted
 
 const SHADER := preload("res://shaders/astral_orb/smoke_cluster.gdshader")
 
-static var _lumps: Array = []       # variações de caroço (malhas de vértices soltos, normais chapadas)
+static var _lumps: Array = []       # variações de caroço: [vértices únicos, índices]
 static var _cache := {}             # forma -> ArrayMesh
 static var _mat: ShaderMaterial
 
@@ -59,12 +59,25 @@ static func _lump_variants() -> Array:
 				if not bent.has(key):
 					# bossa suave em vez de ruído por vértice: o caroço fica redondo e torto, não amassado
 					bent[key] = (p as Vector3) * squash * (1.0 + 0.09 * sin((p as Vector3).x * 3.1 + variant) * cos((p as Vector3).z * 2.7 - variant * 0.5))
-		var out: Array = []
+		# indexada: vértices únicos + triângulos já no sentido que o Godot quer na frente (horário visto de fora)
+		var verts := PackedVector3Array()
+		var at := {}
+		var idx := PackedInt32Array()
 		for tri in tris:
-			out.append([bent[(tri[0] as Vector3).snapped(Vector3.ONE * 0.0001)],
-				bent[(tri[1] as Vector3).snapped(Vector3.ONE * 0.0001)],
-				bent[(tri[2] as Vector3).snapped(Vector3.ONE * 0.0001)]])
-		_lumps.append(out)
+			var q: Array = []
+			for p in tri:
+				var key: Vector3 = (p as Vector3).snapped(Vector3.ONE * 0.0001)
+				if not at.has(key):
+					at[key] = verts.size()
+					verts.append(bent[key])
+				q.append(at[key])
+			var v0 := verts[q[0]]
+			var nrm := (verts[q[1]] - v0).cross(verts[q[2]] - v0)
+			if nrm.dot(v0 + verts[q[1]] + verts[q[2]]) > 0.0:
+				idx.append_array([q[0], q[2], q[1]])
+			else:
+				idx.append_array([q[0], q[1], q[2]])
+		_lumps.append([verts, idx])
 	return _lumps
 
 
@@ -116,9 +129,16 @@ static func build(shape := "dome", n := 70, seed_i := 1) -> ArrayMesh:
 	for bl in blobs:
 		top = maxf(top, (bl[0] as Vector3).y + float(bl[1]))
 		bottom = minf(bottom, (bl[0] as Vector3).y - float(bl[1]))
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	st.set_custom_format(0, SurfaceTool.CUSTOM_RGBA_FLOAT)
+	var bc_arr := PackedVector3Array()
+	var br_arr := PackedFloat32Array()
+	for bl in blobs:
+		bc_arr.append(bl[0])
+		br_arr.append(bl[1])
+	var pos := PackedVector3Array()
+	var nor := PackedVector3Array()
+	var col := PackedColorArray()
+	var cust := PackedFloat32Array()
+	var ind := PackedInt32Array()
 	for i in n:
 		var bl: Array = blobs[rng.randi() % blobs.size()]
 		var bc: Vector3 = bl[0]
@@ -135,49 +155,46 @@ static func build(shape := "dome", n := 70, seed_i := 1) -> ArrayMesh:
 		var lump: Array = variants[rng.randi() % variants.size()]
 		var rot := Basis(Vector3(rng.randf(), rng.randf(), rng.randf()).normalized(), rng.randf() * TAU)
 		var rnd := rng.randf()
-		for tri in lump:
-			var pts: Array = []
-			for p in tri:
-				pts.append(c + rot * ((p as Vector3) * size))
-			var nrm: Vector3 = ((pts[1] - pts[0]) as Vector3).cross(pts[2] - pts[0]).normalized()
-			var mid_p: Vector3 = (pts[0] + pts[1] + pts[2]) / 3.0
-			if nrm.dot(mid_p - c) > 0.0:
-				# sentido anti-horário visto de fora: o Godot quer horário na frente, inverte a ordem
-				pts = [pts[0], pts[2], pts[1]]
-			else:
-				nrm = -nrm
-			for p in pts:
-				var lp := (p as Vector3) - c
-				# oclusão: a base da nuvem é mais escura (pouco por caroço, senão cada um ganha sombra própria)
-				var ao := clampf(0.2 + 0.75 * vy + 0.1 * outer + 0.06 * lp.normalized().y, 0.0, 1.0)
-				# luz da nuvem inteira: a normal é quase toda a da superfície do cúmulo (união suave dos blocos),
-				# com um pouco do caroço só para dar relevo. Sem isso cada caroço acende sozinho e vira "bolas".
-				var env := _envelope_normal(blobs, p)
-				st.set_normal((env * 0.78 + lp.normalized() * 0.19 + nrm * 0.03).normalized())
-				st.set_color(Color(ao, outer, 0.0, 1.0))
-				st.set_custom(0, Color(c.x, c.y, c.z, rnd))
-				st.add_vertex(p)
-	var mesh := st.commit()
+		var base := pos.size()
+		for lv in (lump[0] as PackedVector3Array):
+			var lp := rot * (lv * size)
+			var p := c + lp
+			var ln := lp.normalized()
+			# oclusão: a base da nuvem é mais escura (pouco por caroço, senão cada um ganha sombra própria)
+			var ao := clampf(0.2 + 0.75 * vy + 0.1 * outer + 0.06 * ln.y, 0.0, 1.0)
+			# luz da nuvem inteira: a normal é quase toda a da superfície do cúmulo (união suave dos blocos),
+			# com um pouco do caroço só para dar relevo. Sem isso cada caroço acende sozinho e vira "bolas".
+			pos.append(p)
+			nor.append((_envelope_normal(bc_arr, br_arr, p) * 0.8 + ln * 0.2).normalized())
+			col.append(Color(ao, outer, 0.0, 1.0))
+			cust.append_array([c.x, c.y, c.z, rnd])
+		for k in (lump[1] as PackedInt32Array):
+			ind.append(base + k)
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = pos
+	arr[Mesh.ARRAY_NORMAL] = nor
+	arr[Mesh.ARRAY_COLOR] = col
+	arr[Mesh.ARRAY_CUSTOM0] = cust
+	arr[Mesh.ARRAY_INDEX] = ind
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr, [], {},
+		Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT)
 	_cache[key] = mesh
 	return mesh
 
 
-## Distância suave até a união dos blocos (smooth-min), para a normal do volume.
-static func _field(blobs: Array, p: Vector3) -> float:
-	var k := 0.35
-	var res := 0.0
-	for bl in blobs:
-		res += exp(-((p - (bl[0] as Vector3)).length() - float(bl[1])) / k)
-	return -k * log(maxf(res, 1e-6))
-
-
-static func _envelope_normal(blobs: Array, p: Vector3) -> Vector3:
-	var e := 0.02
-	var g := Vector3(
-		_field(blobs, p + Vector3(e, 0, 0)) - _field(blobs, p - Vector3(e, 0, 0)),
-		_field(blobs, p + Vector3(0, e, 0)) - _field(blobs, p - Vector3(0, e, 0)),
-		_field(blobs, p + Vector3(0, 0, e)) - _field(blobs, p - Vector3(0, 0, e)))
-	return g.normalized() if g.length() > 1e-6 else Vector3.UP
+## Normal da superfície do cúmulo: gradiente da distância suave até a união dos blocos,
+## f(p) = -k·log Σ exp(-(|p - c_i| - r_i)/k), k = 0,35. Em conta fechada: média das direções a partir de cada
+## centro, pesada por exp(...) (uma passada pelos blocos, em vez de 6 amostras por diferenças finitas).
+static func _envelope_normal(cs: PackedVector3Array, rs: PackedFloat32Array, p: Vector3) -> Vector3:
+	var g := Vector3.ZERO
+	for i in cs.size():
+		var d := p - cs[i]
+		var l := d.length()
+		if l > 1e-5:
+			g += d / l * exp(-(l - rs[i]) / 0.35)
+	return g.normalized() if g.length() > 1e-9 else Vector3.UP
 
 
 ## Nó com a nuvem: toca a vida dela em `life` segundos e se solta. Paleta: `hot` (3 tons da energia) e `smoke`

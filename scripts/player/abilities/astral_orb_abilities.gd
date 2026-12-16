@@ -203,7 +203,9 @@ static func play_remote(player: Node, kind: String, _a: Vector3, b: Vector3) -> 
 ## pipelines ficarem prontos antes do primeiro uso da sessão. Chamado (deferred) pelo jogador local.
 static func prewarm_instances(at: Node3D) -> void:
 	var root := FX._scene()
-	if root == null or at == null or not is_instance_valid(at) or not at.is_inside_tree():
+	# sem tela (servidor dedicado, testes): nada é desenhado, não vale montar as malhas no carregamento
+	if root == null or at == null or not is_instance_valid(at) or not at.is_inside_tree() \
+			or DisplayServer.get_name() == "headless":
 		return
 	AstralOrbFX.prewarm()
 	var p := at.global_position + Vector3(0, -200, 0)
