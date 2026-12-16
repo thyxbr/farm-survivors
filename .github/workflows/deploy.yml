@@ -153,9 +153,11 @@ jobs:
           for i in $(seq 1 30); do grep -q "ouvindo em UDP" server.log && break; sleep 1; done
           timeout 180 godot --headless --path . -- --nettest=127.0.0.1:7790 --auth-url=http://127.0.0.1:8790 --peers=2 --name=Ana --horde=lead --expect-clock-offset=2500 > ana.log 2>&1 & A=$!
           timeout 180 godot --headless --path . -- --nettest=127.0.0.1:7790 --auth-url=http://127.0.0.1:8790 --peers=2 --name=Beto --horde=join --expect-clock-offset=2500 > beto.log 2>&1 & B=$!
-          wait $A; RA=$?
-          wait $B; RB=$?
+          # com bash -e, um `wait` que falha encerra o passo antes do grep: guarda o código sem sair
+          RA=0; wait $A || RA=$?
+          RB=0; wait $B || RB=$?
           grep -hE "PASS|FAIL|NETTEST" ana.log beto.log
+          grep -hE "^FAIL" ana.log beto.log | sed 's/^/::error::/' || true
           exit $(( RA | RB ))
 
       - name: Logs do multiplayer
