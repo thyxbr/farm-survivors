@@ -153,9 +153,11 @@ jobs:
           for i in $(seq 1 30); do grep -q "ouvindo em UDP" server.log && break; sleep 1; done
           timeout 180 godot --headless --path . -- --nettest=127.0.0.1:7790 --auth-url=http://127.0.0.1:8790 --peers=2 --name=Ana --horde=lead --expect-clock-offset=2500 > ana.log 2>&1 & A=$!
           timeout 180 godot --headless --path . -- --nettest=127.0.0.1:7790 --auth-url=http://127.0.0.1:8790 --peers=2 --name=Beto --horde=join --expect-clock-offset=2500 > beto.log 2>&1 & B=$!
-          wait $A; RA=$?
-          wait $B; RB=$?
+          # com bash -e, um `wait` que falha encerra o passo antes do grep: guarda o código sem sair
+          RA=0; wait $A || RA=$?
+          RB=0; wait $B || RB=$?
           grep -hE "PASS|FAIL|NETTEST" ana.log beto.log
+          grep -hE "^FAIL" ana.log beto.log | sed 's/^/::error::/' || true
           exit $(( RA | RB ))
 
       - name: Logs do multiplayer
@@ -351,9 +353,10 @@ jobs:
         shell: bash
         run: |
           zip=$(ls dist/*.zip)
-          test "$(unzip -Z1 "$zip" | LC_ALL=C sort | paste -sd, -)" = "EcosDeValdoria.exe,$DLL" \
+          # a imagem windows-latest não traz mais o unzip: lista e extrai com o zipfile do Python
+          test "$(python -c "import sys, zipfile; print(','.join(sorted(zipfile.ZipFile(sys.argv[1]).namelist())))" "$zip" | tr -d '\r')" = "EcosDeValdoria.exe,$DLL" \
             || { echo "::error::O zip devia ter só o exe e a DLL"; exit 1; }
-          unzip -q "$zip" -d jogo
+          python -m zipfile -e "$zip" jogo
           ls -la jogo
           test "$(jq -r --arg n "$DLL" '.files[] | select(.name == $n) | .sha256' dist/latest.json)" = "$(sha256sum "jogo/$DLL" | cut -c1-64)" \
             || { echo "::error::A DLL extraída não confere com o latest.json"; exit 1; }

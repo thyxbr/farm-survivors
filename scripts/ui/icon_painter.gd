@@ -317,6 +317,12 @@ static func draw(ci: CanvasItem, kind: String, col: Color, r: Rect2, ghost := fa
 			_circle(ci, P.call(0.4, 0.62), S * 0.24, Color(1, 0.4, 0.05), ol, lw)
 			_circle(ci, P.call(0.66, 0.42), S * 0.16, Color(1, 0.6, 0.12), ol, lw)
 			ci.draw_circle(P.call(0.4, 0.64), S * 0.11, Color(1, 0.9, 0.45))
+		"astral_orb":   # orbe azul com um fio de água em volta e o miolo branco
+			_circle(ci, P.call(0.5, 0.5), S * 0.3, Color(0.2, 0.6, 1.0), ol, lw)
+			if not ghost:
+				ci.draw_arc(P.call(0.5, 0.5), S * 0.4, -2.6, 0.6, 18, Color(0.75, 0.95, 1.0), maxf(2.0, S * 0.06), true)
+				ci.draw_arc(P.call(0.5, 0.5), S * 0.4, 0.55, 1.5, 10, Color(0.05, 0.15, 0.5), maxf(2.0, S * 0.06), true)
+				ci.draw_circle(P.call(0.44, 0.44), S * 0.13, Color(0.92, 0.98, 1.0))
 		"frost":
 			for i in 3:
 				var a := i * PI / 3.0

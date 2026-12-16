@@ -275,6 +275,7 @@ func _ready() -> void:
 	GreatswordSpinAbilities.prewarm_instances.call_deferred(self)   # rastro sombrio e partículas do Ciclone de Aço
 	GreatswordDarkComboAbilities.prewarm_instances.call_deferred(self)   # rastro sombrio, explosões e garras da Dança do Abismo
 	FlameChannelAbilities.prewarm_instances.call_deferred(self)   # círculo, labareda, brasas e calor da Canalização de Fogo
+	AstralOrbAbilities.prewarm_instances.call_deferred(self)   # malhas prontas, fios de água e fumaça do Orbe Astral
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
@@ -469,7 +470,10 @@ func _local_process(delta: float) -> void:
 		if _autocast_wait <= 0.0:
 			_autocast_wait = 0.8
 			cooldowns[_autocast] = 0.0
+			Game.mp = Game.max_mp()
 			cast(_autocast)
+			if area_armed == _autocast:   # habilidade de área: confirma logo onde a câmera aponta
+				confirm_area()
 	if not is_on_floor():
 		velocity.y -= GRAVITY * delta
 	if dead:
@@ -1574,6 +1578,8 @@ func _ab_module(id: String) -> Object:
 		return GreatswordDarkComboAbilities
 	if id.begins_with(FlameChannelAbilities.ID):   # a Canalização de Fogo do cajado (e o fim) também
 		return FlameChannelAbilities
+	if id.begins_with(AstralOrbAbilities.ID):   # o Orbe Astral do cajado (e o cancelamento) também
+		return AstralOrbAbilities
 	var cls := ""
 	if ItemDB.ABILITIES.has(id):
 		cls = ItemDB.ABILITIES[id]["class"]
@@ -1599,7 +1605,7 @@ func _ab_module(id: String) -> Object:
 func _is_ability_kind(kind: String) -> bool:
 	var weapon_ability: bool = ItemDB.ABILITIES.has(kind) and not (kind in ["heal", "frost_nova"])
 	var by_prefix: bool = kind.begins_with("sword_") or kind.begins_with("bow_") or kind.begins_with("meteor") or kind.begins_with("scepter_") \
-		or kind.begins_with(FlameChannelAbilities.ID)
+		or kind.begins_with(FlameChannelAbilities.ID) or kind.begins_with(AstralOrbAbilities.ID)
 	return weapon_ability or by_prefix or kind == GatherAction.ID
 
 

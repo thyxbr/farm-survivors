@@ -43,6 +43,10 @@ const ABILITIES := {
 		"ready": true, "ultimate": true, "icon": "heal", "desc": "Ultimate: coluna de luz que cura por completo você e os aliados a 8 m e dá por 12 s +25% de dano, +12% de velocidade e -15% de recarga."},
 	"staff_ember": {"name": "Bafo de Dragão", "class": "staff", "slot": 3, "level": 5, "cooldown": 30.0, "cost": 25,
 		"ready": true, "ultimate": false, "icon": "ember", "desc": "Por 10 s: +20% de dano, +10% de crítico e -20% de recarga."},
+	# tecla 5 do cajado. Dano, tempos e raio: AstralOrbAbilities
+	"staff_astral_orb": {"name": "Orbe Astral", "class": "staff", "slot": 5, "level": 6, "cooldown": 12.0, "cost": 32,
+		"aim": "ground", "aim_range": 18.0, "aim_radius": 4.5,
+		"ready": true, "ultimate": false, "icon": "astral_orb", "desc": "Prepara a área: a tecla mostra o círculo no chão (até 18 m), o clique esquerdo confirma. O mago ergue o cajado e um orbe de água astral cresce na ponta, enchido por fios de água que sobem em espiral em volta dele; então o arremessa em arco. No impacto ele estoura: dano = 45 + INT x 4,5 nos inimigos a 4,5 m, atordoa por 0,6 s e empurra para fora. Parado enquanto carrega; a esquiva na carga cancela."},
 	"meteor_rain": {"name": "Chuva de Meteoros", "class": "staff", "slot": 4, "level": 8, "cooldown": 0.0, "cost": 0,
 		"ready": true, "ultimate": true, "icon": "fireball", "desc": "Ultimate: segure para canalizar uma chuva de meteoros sobre a área mirada."},
 	"sword_charge": {"name": "Investida", "class": "sword", "slot": 1, "level": 1, "cooldown": 6.0, "cost": 0,
