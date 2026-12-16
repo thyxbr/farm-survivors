@@ -351,9 +351,10 @@ jobs:
         shell: bash
         run: |
           zip=$(ls dist/*.zip)
-          test "$(unzip -Z1 "$zip" | LC_ALL=C sort | paste -sd, -)" = "EcosDeValdoria.exe,$DLL" \
+          # a imagem windows-latest não traz mais o unzip: lista e extrai com o zipfile do Python
+          test "$(python -c "import sys, zipfile; print(','.join(sorted(zipfile.ZipFile(sys.argv[1]).namelist())))" "$zip" | tr -d '\r')" = "EcosDeValdoria.exe,$DLL" \
             || { echo "::error::O zip devia ter só o exe e a DLL"; exit 1; }
-          unzip -q "$zip" -d jogo
+          python -m zipfile -e "$zip" jogo
           ls -la jogo
           test "$(jq -r --arg n "$DLL" '.files[] | select(.name == $n) | .sha256' dist/latest.json)" = "$(sha256sum "jogo/$DLL" | cut -c1-64)" \
             || { echo "::error::A DLL extraída não confere com o latest.json"; exit 1; }
