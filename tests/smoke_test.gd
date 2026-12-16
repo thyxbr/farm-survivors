@@ -2212,6 +2212,7 @@ func _ready() -> void:
 	await _test_mythic_bows()
 	await _test_meteor_rain()
 	await _test_flame_channel()
+	await _test_astral_orb()
 	Game.level = lvl_bf
 	tt_s.hp = tt_max
 	tt_s.max_hp = tt_max
@@ -2223,7 +2224,7 @@ func _ready() -> void:
 	player.cooldowns.sword_charge = 3.0   # para conferir que a recarga atravessa a troca de arma
 	equip_any("apprentice_staff")
 	await wait(0.1)
-	check(Game.ability_kit() == ["staff_flame", "frost_nova", "staff_ember", "meteor_rain"], "trocar de arma troca o kit (cajado sem Cura)")
+	check(Game.ability_kit() == ["staff_flame", "frost_nova", "staff_ember", "meteor_rain", "staff_astral_orb"], "trocar de arma troca o kit (cajado sem Cura)")
 	check(player.cooldowns.sword_charge > 2.5, "recarga continua depois de trocar de arma")
 	check(hud_slot_ids() == Game.ability_kit(), "barra de ações mostra o kit novo (%s)" % [hud_slot_ids()])
 	var mp_m := Game.mp
@@ -2811,6 +2812,105 @@ func _test_bow_gale() -> void:
 
 ## Canalização de Fogo (tecla 1 do cajado): começa e gasta mana, a labareda fere só quem está nela, toque curto dura o
 ## mínimo, soltar apaga num fade-out, a esquiva interrompe e a réplica toca o visual sem dano.
+
+## Orbe Astral (cajado, tecla 5, nível 6): a tecla prepara a área, o clique confirma; gasta mana e recarga na
+## confirmação; o orbe cresce na ponta do cajado até o raio cheio, voa e estoura no ponto: fere quem está na área e
+## não quem está fora; a esquiva na carga cancela (o orbe some e não fere).
+func _test_astral_orb() -> void:
+	var id := AstralOrbAbilities.ID
+	var lvl0: int = Game.level
+	var pos0 := player.global_position
+	equip_any("apprentice_staff")
+	await wait_until(func(): return player.dodge_timer <= 0.0 and not player.attacking and player.ability == "")
+	check(Game.ability_kit().size() == 5 and Game.ability_kit()[4] == id, "Orbe: a tecla 5 do cajado é o Orbe Astral (%s)" % [Game.ability_kit()])
+	var gs: Array = []
+	for e in get_tree().get_nodes_in_group("enemies"):
+		if e.kind == "slime" and not e.dead and not e.is_boss:
+			gs.append(e)
+	gs.sort_custom(func(a, b): return a.global_position.distance_to(player.global_position) < b.global_position.distance_to(player.global_position))
+	gs = gs.slice(0, 2)
+	_targets(gs)
+	check(gs.size() == 2, "Orbe: 2 slimes para o teste (%d)" % gs.size())
+	if gs.size() < 2:
+		return
+	var saved: Array = []
+	for e in gs:
+		saved.append([e, e.max_hp, e.global_position])
+		e.max_hp = 100000.0
+	player.global_position = (gs[0].home as Vector3) + Vector3(0, 0.3, 0)
+	player.velocity = Vector3.ZERO
+	player.invuln = 60.0
+	await wait_until(func() -> bool: return player.is_on_floor())
+	await wait(0.1)
+	# nível baixo: bloqueado
+	Game.level = int(ItemDB.ABILITIES[id].level) - 1
+	player.cooldowns[id] = 0.0
+	player.use_slot(5)
+	check(player.area_armed == "" and player.ability == "", "Orbe: bloqueado abaixo do nível %d" % ItemDB.ABILITIES[id].level)
+	Game.level = maxi(lvl0, int(ItemDB.ABILITIES[id].level))
+	Game.mp = Game.max_mp()
+	var mp0: float = Game.mp
+	player.use_slot(5)
+	check(player.area_armed == id and player.ability == "" and is_equal_approx(Game.mp, mp0), "Orbe: a tecla 5 só prepara a área (sem mana)")
+	await wait(0.1)
+	player.confirm_area()
+	check(player.ability == id and player.area_armed == "", "Orbe: a confirmação solta a habilidade")
+	check(absf(mp0 - Game.mp - float(ItemDB.ABILITIES[id].cost)) < 1.5 and player.cooldowns[id] > 0.0, "Orbe: gasta %d de mana e entra em recarga" % ItemDB.ABILITIES[id].cost)
+	var at: Vector3 = player.ability_data.at
+	# um slime no ponto do estouro e outro bem fora da área
+	var place := func() -> void:
+		gs[0].global_position = at + Vector3.UP * 0.3
+		gs[1].global_position = at + (at - player.global_position).normalized() * (AstralOrbAbilities.RADIUS + 4.0) + Vector3.UP * 0.3
+		for e in gs:
+			e.velocity = Vector3.ZERO
+			e.stagger = 10.0
+			e.hp = e.max_hp
+	place.call()
+	var orb = player.ability_data.get("orb")
+	check(orb is AstralOrbFX.OrbNode, "Orbe: o orbe nasce na ponta do cajado")
+	await wait(AstralOrbAbilities.T_CHARGE * 0.5)
+	var g_mid: float = orb.grow if is_instance_valid(orb) else -1.0
+	place.call()
+	await wait(AstralOrbAbilities.T_RELEASE - AstralOrbAbilities.T_CHARGE * 0.5 - 0.05)
+	check(is_instance_valid(orb) and g_mid > 0.1 and g_mid < 0.9 and orb.grow > 0.95 and orb.radius == AstralOrbAbilities.ORB_RADIUS,
+		"Orbe: cresce na carga (%.2f -> %.2f, raio %.2f m)" % [g_mid, orb.grow if is_instance_valid(orb) else -1.0, AstralOrbAbilities.ORB_RADIUS])
+	check(gs[0].hp == gs[0].max_hp, "Orbe: sem dano antes do estouro")
+	await wait_until(func(): return gs[0].hp < gs[0].max_hp, AstralOrbAbilities.T_FLIGHT + 1.0)
+	check(gs[0].hp < gs[0].max_hp, "Orbe: o estouro fere o slime no ponto")
+	check(gs[1].hp == gs[1].max_hp, "Orbe: quem está fora da área não leva dano")
+	await wait_until(func(): return player.ability == "", 1.5)
+	check(player.ability == "", "Orbe: o herói volta a se mexer depois do arremesso")
+	# esquiva na carga: cancela, o orbe some e não fere
+	await wait(0.3)
+	player.cooldowns[id] = 0.0
+	Game.mp = Game.max_mp()
+	player.use_slot(5)
+	await wait(0.05)
+	player.confirm_area()
+	at = player.ability_data.get("at", at)
+	place.call()
+	var orb2 = player.ability_data.get("orb")
+	await wait(0.3)
+	check(AstralOrbAbilities.can_dodge_cancel(player), "Orbe: a esquiva pode cancelar na carga")
+	player._dodge_pressed(Vector3.FORWARD)
+	await wait(0.05)
+	check(player.ability != id and (not is_instance_valid(orb2) or orb2.is_queued_for_deletion()), "Orbe: a esquiva cancela e o orbe some")
+	await wait(1.5)
+	check(gs[0].hp == gs[0].max_hp, "Orbe: cancelado, não fere")
+	for sv in saved:
+		var e = sv[0]
+		if is_instance_valid(e):
+			e.max_hp = sv[1]
+			e.hp = sv[1]
+			e.global_position = sv[2]
+			e.stagger = 0.0
+	player.invuln = 0.0
+	player.cooldowns[id] = 0.0
+	Game.level = lvl0
+	Game.mp = Game.max_mp()
+	player.global_position = pos0
+	player.velocity = Vector3.ZERO
+
 func _test_flame_channel() -> void:
 	var lvl0: int = Game.level
 	var pos0 := player.global_position
